@@ -52,7 +52,7 @@ jobs:
 
       - name: Verify extracted archive
         run: |
-          python -m pip install --upgrade pip PyYAML cryptography requests
+          python -m pip install --upgrade pip PyYAML cryptography requests curl_cffi patchright browserforge
           mkdir -p /tmp/verify-zip
           unzip -q "dist/autoreg-agent-skill-${{ steps.ver.outputs.ver }}.zip" -d /tmp/verify-zip
           cd /tmp/verify-zip/autoreg

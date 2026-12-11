@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .browser import resolve_engine
+from .browser import BrowserError, resolve_engine
 from .config import Settings
 from .flow import Adapter, FlowContext, load_adapter, run_flow
 from .identity import align_to_geo, make_profile, validate_profile
@@ -99,10 +99,15 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
         raise ConfigError("--email can be used only with --count 1")
     if password and count > 1:
         raise ConfigError("--password can be used only with --count 1")
-    chosen_engine = resolve_engine(
-        engine or adapter.engine or settings.get("identity.engine") or settings.get("engine"),
-        stealth=adapter.stealth,
-    )
+    try:
+        chosen_engine = resolve_engine(
+            engine or adapter.engine or settings.get("identity.engine") or settings.get("engine"),
+            stealth=adapter.stealth,
+        )
+    except BrowserError:
+        if adapter.mode != "protocol":
+            raise
+        chosen_engine = "auto"
     run_id = f"{run_stamp()}-{slugify(adapter.name)}-{short_id(4)}"
     summary = RunSummary(run_id=run_id, service=adapter.name, total=count, dry_run=dry_run)
     pool = pool_from_settings(settings, proxy)

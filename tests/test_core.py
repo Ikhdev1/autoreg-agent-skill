@@ -1306,6 +1306,20 @@ class Top1UpgradesTest(unittest.TestCase):
             })
             self.assertIn("verified", stats_res["result"]["content"][0]["text"])
 
+    def test_protocol_mode_runs_without_browser_engine(self):
+        from autoreg_pkg.browser import BrowserError
+        from autoreg_pkg.runner import run_batch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ap = root / "p.yaml"
+            ap.write_text("name: proto\nmode: protocol\nsteps:\n  - log: ok\n", encoding="utf-8")
+            settings = Settings(home=root)
+            settings.paths.ensure()
+            with mock.patch("autoreg_pkg.runner.resolve_engine", side_effect=BrowserError("none")):
+                summary = run_batch(settings, ap, count=1, dry_run=True)
+            self.assertEqual(summary.results[0]["engine"], "auto")
+            self.assertEqual(summary.results[0]["mode"], "protocol")
+
 
 if __name__ == "__main__":
     unittest.main()

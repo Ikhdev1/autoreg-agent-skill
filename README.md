@@ -160,7 +160,7 @@ autoreg/
 
 ## Verification
 
-The verified test baseline is **69 unit tests and 12 end-to-end tests** (plus 2 Camoufox-specific persistence/geometry E2E tests when Camoufox is fetched; 14 E2E tests total). End-to-end coverage uses the bundled local mock service and includes browser registration, protocol flows, conditional steps (`when`/`unless`) and `wait_any`, built-in SMS & CAPTCHA steps, deferred verification with a token-protected inbox, recon, input actions, and vision integration fixtures.
+The verified test baseline is **70 unit tests and 12 end-to-end tests** (plus 2 Camoufox-specific persistence/geometry E2E tests when Camoufox is fetched; 14 E2E tests total). End-to-end coverage uses the bundled local mock service and includes browser registration, protocol flows, conditional steps (`when`/`unless`) and `wait_any`, built-in SMS & CAPTCHA steps, deferred verification with a token-protected inbox, recon, input actions, and vision integration fixtures.
 
 ```bash
 cd ~/.agents/skills/autoreg
