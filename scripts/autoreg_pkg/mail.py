@@ -167,7 +167,8 @@ _ISO_TS = re.compile(
 _DATE = re.compile(r"(?<!\d)\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)")
 _TAG_CODE = re.compile(r">\s*([A-Za-z0-9]{4,12})\s*<")
 _LABELED = re.compile(
-    r"(?i)\b(?:code|otp|verification(?:\s+code)?|verify|passcode|pin|token)\b"
+    r"(?i)(?:\b(?:code|otp|verification(?:\s+code)?|verify|passcode|pin|token)\b"
+    r"|(?<![A-Za-zА-Яа-яЁё])(?:код(?:\s+подтверждения)?|подтверждения|пароль)(?![A-Za-zА-Яа-яЁё]))"
     r"[^\n]{0,40}?\b(?=[A-Za-z0-9]*\d)([A-Za-z0-9]{4,12})\b")
 # A bare 6-digit number is the common OTP length.  No broad 4-8 digit fallback:
 # it happily matches years and order ids.
@@ -293,6 +294,17 @@ def _http_json(method: str, url: str, *, headers: dict[str, str] | None = None,
                 time.sleep(0.8 * (attempt + 1))
                 continue
             raise MailError(f"network error {method} {redact(url)}: {redact(exc)}") from exc
+        if response.status_code == 429:
+            last = MailError(f"HTTP 429 {method} {redact(url)}")
+            if attempt < retries - 1:
+                retry_after = response.headers.get("Retry-After")
+                try:
+                    wait = min(15.0, max(0.5, float(retry_after))) if retry_after else 1.0 * (attempt + 1)
+                except ValueError:
+                    wait = 1.0 * (attempt + 1)
+                time.sleep(wait)
+                continue
+            raise last
         if 500 <= response.status_code < 600:
             last = MailError(f"HTTP {response.status_code} {method} {redact(url)}")
             if attempt < retries - 1:
@@ -608,9 +620,15 @@ class MailTMProvider(MailProvider):
             return Mailbox(address=address, token=token_data["token"], meta={"base": self.base})
         domains = _http_json("GET", f"{self.base}/domains")
         members = domains if isinstance(domains, list) else (domains or {}).get("hydra:member") or []
-        if not members:
-            raise MailError("mail.tm returned no domains")
-        domain = members[0]["domain"]
+        active = [m for m in members if isinstance(m, dict) and m.get("domain") and m.get("isActive", True)]
+        if not active:
+            raise MailError(f"{self.name} returned no active domains")
+        preferred = self.cfg.get("domain")
+        if preferred and any(m["domain"] == preferred for m in active):
+            domain = str(preferred)
+        else:
+            import secrets
+            domain = str(secrets.choice(active)["domain"])
         address = (address or self._random_address(domain)).lower()
         password = password or "Autoreg!" + __import__("secrets").token_urlsafe(12)
         _http_json("POST", f"{self.base}/accounts",
@@ -935,6 +953,65 @@ class OutlookGraphProvider(MailProvider):
 
 
 # --------------------------------------------------------------------------
+# TigrMail (API-key inbox for QA/automation)
+# --------------------------------------------------------------------------
+
+class TigrMailProvider(MailProvider):
+    name = "tigrmail"
+
+    def __init__(self, cfg: dict[str, Any] | None = None):
+        super().__init__(cfg)
+        self.base = str(self.cfg.get("base") or "https://api.tigrmail.com/v1").rstrip("/")
+        self.key = self.cfg.get("key") or self.cfg.get("api_key")
+        if not self.key:
+            raise ConfigError("mail.tigrmail requires key")
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.key}", "Accept": "application/json"}
+
+    def create(self) -> Mailbox:
+        body: dict[str, Any] = {}
+        if self.cfg.get("domain"):
+            body["domain"] = self.cfg["domain"]
+        data = _http_json("POST", f"{self.base}/inboxes",
+                          headers={**self._headers(), "Content-Type": "application/json"},
+                          json_body=body)
+        address = (data or {}).get("address") or (data or {}).get("email")
+        inbox_id = (data or {}).get("id") or address
+        if not address:
+            raise MailError(f"tigrmail create returned no address: {data}")
+        return Mailbox(address=str(address), token=str(self.key),
+                       meta={"base": self.base, "inbox_id": str(inbox_id)})
+
+    def messages(self, box: Mailbox) -> list[Message]:
+        base = box.meta.get("base", self.base)
+        inbox_id = box.meta.get("inbox_id") or box.address
+        headers = {"Authorization": f"Bearer {box.token or self.key}", "Accept": "application/json"}
+        data = _http_json("GET", f"{base}/inboxes/{inbox_id}/messages", headers=headers)
+        items = data if isinstance(data, list) else (
+            (data or {}).get("messages") or (data or {}).get("data") or [])
+        out: list[Message] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            sender = item.get("from") or item.get("from_address") or item.get("sender") or ""
+            if isinstance(sender, dict):
+                sender = sender.get("address") or sender.get("email") or ""
+            body = (item.get("body") or item.get("text") or item.get("html")
+                    or item.get("body_text") or "")
+            out.append(Message(
+                id=str(item.get("id") or item.get("_id") or ""),
+                sender=str(sender),
+                subject=str(item.get("subject") or ""),
+                body=str(body),
+                received_at=_norm_ts(item.get("created_at") or item.get("received_at") or item.get("date")),
+                to=str(item.get("to") or box.address),
+                raw=item,
+            ))
+        return out
+
+
+# --------------------------------------------------------------------------
 # custom HTTP provider (declarative; good for adding a new temp-mail API)
 # --------------------------------------------------------------------------
 
@@ -1033,6 +1110,7 @@ PROVIDERS: dict[str, type[MailProvider]] = {
     "mailgw": MailGWProvider,
     "mail.gw": MailGWProvider,
     "voidash": VoidashProvider,
+    "tigrmail": TigrMailProvider,
     "imap": ImapProvider,
     "outlook_graph": OutlookGraphProvider,
     "outlook": OutlookGraphProvider,

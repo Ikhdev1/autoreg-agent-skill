@@ -4,15 +4,19 @@ import json
 import sqlite3
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
+
+import requests
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 from autoreg_pkg.captcha import CaptchaSpec, _proxy_fields, solve as solve_captcha  # noqa: E402
 from autoreg_pkg.config import Settings, resolve_home  # noqa: E402
-from autoreg_pkg.flow import load_adapter  # noqa: E402
+from autoreg_pkg.flow import FlowContext, load_adapter  # noqa: E402
 from autoreg_pkg.identity import (compare_fingerprint, make_profile,  # noqa: E402
                                   init_script, validate_profile)
 from autoreg_pkg import mail as mail_module  # noqa: E402
@@ -309,9 +313,9 @@ class CaptchaHelperTest(unittest.TestCase):
     def test_proxy_fields(self):
         proxy = parse_proxy("socks5://u:p@1.2.3.4:1080")
         two = _proxy_fields(proxy, two_captcha=True)
-        self.assertEqual(two["proxy"], "1.2.3.4:1080")
+        self.assertEqual(two["proxy"], "u:p@1.2.3.4:1080")
         self.assertEqual(two["proxytype"], "SOCKS5")
-        self.assertEqual(two["proxy_user"], "u")
+        self.assertNotIn("proxy_user", two)
         yes = _proxy_fields(proxy, yescaptcha=True)
         self.assertEqual(yes["proxyType"], "socks5")
         self.assertEqual(yes["proxyPort"], 1080)
@@ -739,6 +743,568 @@ class VerifyStatusTest(unittest.TestCase):
         self.assertTrue(_is_mail_failure("MailSessionError: Cannot restore stored mail session"))
         self.assertFalse(_is_mail_failure("FlowError: HTTP 429 too many requests"))
         self.assertFalse(_is_mail_failure(None))
+
+
+class BrowserUpgradeTest(unittest.TestCase):
+    def test_camoufox_cross_platform_candidates(self):
+        from autoreg_pkg import browser
+        root = Path("/tmp/camoufox-root")
+        with mock.patch.object(browser.sys, "platform", "linux"):
+            cands = [str(p).replace("\\", "/") for p in browser._camoufox_binary_candidates(root)]
+            self.assertTrue(any(p.endswith("/camoufox") for p in cands))
+            self.assertTrue(any(p.endswith("/camoufox-bin") for p in cands))
+        with mock.patch.object(browser.sys, "platform", "darwin"):
+            cands = [str(p).replace("\\", "/") for p in browser._camoufox_binary_candidates(root)]
+            self.assertTrue(any(p.endswith("Camoufox.app/Contents/MacOS/camoufox") for p in cands))
+
+    def test_cloakbrowser_and_invisible_check_do_not_download(self):
+        from autoreg_pkg import browser
+        fake_cloak = types.SimpleNamespace(binary_info=lambda: {"installed": False, "version": "146.0"})
+        with mock.patch("importlib.util.find_spec", return_value=object()), \
+                mock.patch.dict("sys.modules", {"cloakbrowser": fake_cloak}):
+            ok, detail = browser.engine_available("cloakbrowser")
+            self.assertFalse(ok)
+            self.assertIn("not fetched", detail)
+
+        fake_cloak_ok = types.SimpleNamespace(binary_info=lambda: {"installed": True, "version": "146.0"})
+        with mock.patch("importlib.util.find_spec", return_value=object()), \
+                mock.patch.dict("sys.modules", {"cloakbrowser": fake_cloak_ok}):
+            ok, detail = browser.engine_available("cloakbrowser")
+            self.assertTrue(ok)
+            self.assertEqual(detail, "cloakbrowser 146.0")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vdir = Path(tmp) / "firefox-52"
+            vdir.mkdir(parents=True)
+            fake_seal = types.SimpleNamespace(
+                tag="firefox-52",
+                asset_for=lambda plat, arch: types.SimpleNamespace(entry_rel="firefox"),
+            )
+            fake_dl = types.SimpleNamespace(
+                active_seal=lambda: fake_seal,
+                cache_dir_for_seal=lambda seal: vdir,
+            )
+            fake_inv_core = types.SimpleNamespace(download=fake_dl)
+            fake_inv_pw = types.SimpleNamespace(
+                ensure_binary=mock.Mock(side_effect=AssertionError("must not download")),
+            )
+            with mock.patch("importlib.util.find_spec", return_value=object()), \
+                    mock.patch.dict("sys.modules", {
+                        "invisible_playwright": fake_inv_pw,
+                        "invisible_core": fake_inv_core,
+                        "invisible_core.download": fake_dl,
+                    }):
+                ok, detail = browser.engine_available("invisible")
+                self.assertFalse(ok)
+                self.assertIn("not fetched", detail)
+                (vdir / "firefox").write_text("bin", encoding="utf-8")
+                ok2, detail2 = browser.engine_available("invisible")
+                self.assertTrue(ok2)
+                self.assertEqual(detail2, "invisible_playwright firefox-52")
+                fake_inv_pw.ensure_binary.assert_not_called()
+
+    def test_resolve_engine_priority(self):
+        from autoreg_pkg import browser
+        avail = {"camoufox": False, "cloakbrowser": True, "invisible": True,
+                 "patchright": True, "playwright": True}
+        with mock.patch.object(browser, "engine_available", side_effect=lambda e: (avail[e], e)):
+            self.assertEqual(browser.resolve_engine("auto", stealth=True), "cloakbrowser")
+            self.assertEqual(browser.resolve_engine("auto", stealth=False), "patchright")
+
+
+class CaptchaUpgradeTest(unittest.TestCase):
+    def test_spec_from_preserves_type_and_v3_fields(self):
+        from autoreg_pkg.captcha import spec_from
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(home=Path(tmp))
+            for kind in ("hcaptcha", "recaptcha", "recaptcha_v3"):
+                spec = spec_from(settings, {
+                    "provider": "2captcha", "type": kind, "sitekey": "k",
+                    "min_score": 0.7, "enterprise": True,
+                })
+                self.assertEqual(spec.type, kind)
+                self.assertEqual(spec.min_score, 0.7)
+                self.assertTrue(spec.enterprise)
+
+    def test_twocaptcha_proxy_url_encoding(self):
+        from autoreg_pkg.captcha import _proxy_fields
+        from autoreg_pkg.proxy import parse_proxy
+        p = parse_proxy("socks5://u:p%40w@1.2.3.4:1080")
+        fields = _proxy_fields(p, two_captcha=True)
+        self.assertEqual(fields["proxytype"], "SOCKS5")
+        self.assertEqual(fields["proxy"], "u:p%40w@1.2.3.4:1080")
+
+    def test_createtask_solvers_and_capsolver(self):
+        from autoreg_pkg.captcha import CapMonster, CapSolver, CaptchaSpec, YesCaptcha
+        from autoreg_pkg.proxy import parse_proxy
+        proxy = parse_proxy("http://u:p@1.2.3.4:8080")
+        cs = CapSolver(CaptchaSpec(type="turnstile", sitekey="s", provider="capsolver",
+                                   page_url="https://x.test", action="reg", cdata="cd",
+                                   proxy=proxy, extra={"key": "k"}))
+        task = cs._build_task(CaptchaSpec(type="turnstile", sitekey="s", provider="capsolver",
+                                          page_url="https://x.test", action="reg", cdata="cd",
+                                          proxy=proxy, extra={"key": "k"}))
+        self.assertEqual(task["type"], "AntiTurnstileTaskProxyLess")
+        self.assertEqual(task["metadata"], {"action": "reg", "cdata": "cd"})
+        self.assertNotIn("proxyAddress", task)
+
+        cm = CapMonster(CaptchaSpec(type="recaptcha_v3", sitekey="s", provider="capmonster",
+                                    page_url="https://x.test", action="submit", min_score=0.7,
+                                    enterprise=True, extra={"key": "k"}))
+        t2 = cm._build_task(CaptchaSpec(type="recaptcha_v3", sitekey="s", provider="capmonster",
+                                        page_url="https://x.test", action="submit", min_score=0.7,
+                                        enterprise=True, extra={"key": "k"}))
+        self.assertEqual(t2["type"], "RecaptchaV3TaskProxyless")
+        self.assertEqual(t2["pageAction"], "submit")
+        self.assertEqual(t2["minScore"], 0.7)
+        self.assertTrue(t2["isEnterprise"])
+        self.assertEqual(cm._extract_token({"solution": {"gRecaptchaResponse": "tok-123"}}), "tok-123")
+
+        yc = YesCaptcha(CaptchaSpec(type="hcaptcha", sitekey="s", provider="yescaptcha",
+                                    page_url="https://x.test", proxy=proxy, extra={"key": "k"}))
+        t3 = yc._build_task(CaptchaSpec(type="hcaptcha", sitekey="s", provider="yescaptcha",
+                                        page_url="https://x.test", proxy=proxy, extra={"key": "k"}))
+        self.assertEqual(t3["type"], "HCaptchaTask")
+        self.assertEqual(t3["proxyAddress"], "1.2.3.4")
+
+
+class MailAndProxyUpgradeTest(unittest.TestCase):
+    def test_http_json_retries_429_with_retry_after(self):
+        from autoreg_pkg import mail
+        r429 = mock.Mock(status_code=429, headers={"Retry-After": "0.1"}, text="rate limited")
+        r200 = mock.Mock(status_code=200, headers={}, content=b'{"ok":true}')
+        r200.json.return_value = {"ok": True}
+        with mock.patch("requests.request", side_effect=[r429, r200]) as req_mock, \
+                mock.patch("time.sleep") as sleep_mock:
+            out = mail._http_json("GET", "https://api.example.test/messages")
+        self.assertEqual(out, {"ok": True})
+        self.assertEqual(req_mock.call_count, 2)
+        sleep_mock.assert_called_once()
+
+    def test_russian_otp_label(self):
+        from autoreg_pkg.mail import extract_code
+        code, how = extract_code("Ваш код подтверждения: 482910")
+        self.assertEqual(code, "482910")
+        self.assertEqual(how, "keyword")
+
+    def test_tigrmail_provider(self):
+        from autoreg_pkg.mail import TigrMailProvider
+        p = TigrMailProvider({"key": "tgr-key"})
+        with mock.patch("autoreg_pkg.mail._http_json", side_effect=[
+            {"id": "box-1", "address": "qa@tigr.test"},
+            {"messages": [{"id": "m1", "from": "a@b.test", "subject": "OTP", "body": "Code: 731904"}]},
+        ]):
+            box = p.create()
+            self.assertEqual(box.address, "qa@tigr.test")
+            msgs = p.messages(box)
+            self.assertEqual(len(msgs), 1)
+            self.assertIn("731904", msgs[0].body)
+
+    def test_mailtm_filters_inactive_domains(self):
+        from autoreg_pkg.mail import MailTMProvider
+        p = MailTMProvider({})
+        with mock.patch("autoreg_pkg.mail._http_json", side_effect=[
+            {"hydra:member": [
+                {"domain": "dead.test", "isActive": False},
+                {"domain": "live.test", "isActive": True},
+            ]},
+            {"id": "1"},
+            {"token": "tok"},
+        ]):
+            box = p.create()
+        self.assertTrue(box.address.endswith("@live.test"))
+
+    def test_proxy_probe_falls_back_to_ipwho(self):
+        from autoreg_pkg.proxy import probe
+        ipwho_resp = mock.Mock(status_code=200)
+        ipwho_resp.raise_for_status = mock.Mock()
+        ipwho_resp.json.return_value = {
+            "success": True, "ip": "1.2.3.4", "country": "Germany",
+            "country_code": "DE", "region": "Berlin", "city": "Berlin",
+            "timezone": {"id": "Europe/Berlin"},
+            "connection": {"isp": "ISP", "org": "ORG", "asn": 12345},
+        }
+        with mock.patch("requests.get", side_effect=[requests.Timeout("timeout"), ipwho_resp]):
+            geo = probe(None)
+        self.assertEqual(geo["country_code"], "DE")
+        self.assertEqual(geo["timezone"], "Europe/Berlin")
+        self.assertEqual(geo["as"], "AS12345")
+
+    def test_redact_url_credentials(self):
+        from autoreg_pkg.util import redact
+        s = redact("Proxy failed http://alice:supersecret@10.0.0.1:8080/test")
+        self.assertNotIn("supersecret", s)
+        self.assertIn("http://alice:***@10.0.0.1:8080", s)
+
+
+class SmsAndFlowFixTest(unittest.TestCase):
+    def test_sms_providers_parse_responses(self):
+        from autoreg_pkg.sms import FiveSimProvider, HeroSmsProvider, SmsPoolProvider
+        hero = HeroSmsProvider({"key": "k"})
+        with mock.patch("autoreg_pkg.sms._sms_request", side_effect=[
+            "ACCESS_NUMBER:42:15551234567",
+            "STATUS_OK:654321",
+            "OK",
+        ]):
+            order = hero.buy()
+            self.assertEqual(order.id, "42")
+            self.assertEqual(order.phone, "+15551234567")
+            res = hero.wait_code(order, timeout=2, interval=0.01)
+            self.assertEqual(res.code, "654321")
+            hero.cancel(order)
+
+        fivesim = FiveSimProvider({"key": "tok", "service": "tg"})
+        with mock.patch("autoreg_pkg.sms._sms_request", side_effect=[
+            {"id": 77, "phone": "+48123456789"},
+            {"status": "RECEIVED", "sms": [{"code": "909101", "text": "Code 909101"}]},
+        ]):
+            order = fivesim.buy()
+            res = fivesim.wait_code(order, timeout=2, interval=0.01)
+            self.assertEqual(res.code, "909101")
+
+        pool = SmsPoolProvider({"key": "k", "service": "openai"})
+        with mock.patch("autoreg_pkg.sms._sms_request", side_effect=[
+            {"success": 1, "order_id": "ord-9", "phonenumber": "15550001111"},
+            {"status": 3, "sms": "778899", "full_sms": "Your code is 778899"},
+        ]):
+            order = pool.buy()
+            res = pool.wait_code(order, timeout=2, interval=0.01)
+            self.assertEqual(res.code, "778899")
+
+    def test_protocol_step_retry_as_captcha_and_sms_cancel_on_failure(self):
+        import contextlib
+        import io
+        from autoreg_pkg.identity import make_profile
+        from autoreg_pkg.protocol import run_protocol_flow
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            adapter_path = root / "proto.yaml"
+            adapter_path.write_text(
+                "name: proto-upgrade\n"
+                "mode: protocol\n"
+                "sms:\n"
+                "  provider: custom_http\n"
+                "  base: https://sms.example.test\n"
+                "  buy:\n"
+                "    method: POST\n"
+                "    path: /buy\n"
+                "  status:\n"
+                "    method: GET\n"
+                "    path: /status\n"
+                "  cancel:\n"
+                "    method: POST\n"
+                "    path: /cancel\n"
+                "steps:\n"
+                "  - action: extract\n"
+                "    from: seed_obj\n"
+                "    path: token\n"
+                "    as: extracted_tok\n"
+                "  - captcha:\n"
+                "      provider: static\n"
+                "      token: static-tok\n"
+                "  - sms_buy: {}\n"
+                "  - action: assert\n"
+                "    var: phone\n"
+                "    equals: '+19990001111'\n"
+                "  - action: assert\n"
+                "    var: missing_should_fail\n"
+                "    equals: 'yes'\n"
+                "    retry: {times: 1, delay: 0.01}\n",
+                encoding="utf-8",
+            )
+            adapter = load_adapter(adapter_path)
+            settings = Settings(home=root)
+            settings.paths.ensure()
+            profile = make_profile("proto-seed", os_name="windows")
+            ctx = FlowContext(
+                settings=settings, adapter=adapter, store=None, run_id="r1", attempt=1,
+                email="a@example.com", password="pw", mailbox=None, mail_provider=None,
+                profile=profile, profile_dir=root / "p", proxy=None, artifacts_dir=root / "art",
+                vars={"seed_obj": {"token": "abc-123"}},
+            )
+            calls = []
+
+            def fake_sms_req(method, url, **kwargs):
+                calls.append((method, url))
+                if url.endswith("/buy"):
+                    return {"id": "ord-1", "phone": "+19990001111"}
+                if url.endswith("/cancel"):
+                    return {"ok": True}
+                return {}
+
+            with mock.patch("autoreg_pkg.sms._sms_request", side_effect=fake_sms_req):
+                with self.assertRaises(FlowError):
+                    run_protocol_flow(ctx)
+            self.assertEqual(ctx.vars["extracted_tok"], "abc-123")
+            self.assertEqual(ctx.vars["captcha_token"], "static-tok")
+            self.assertTrue(any(u.endswith("/cancel") for _, u in calls))
+
+    def test_sms_code_privacy_from_logs(self):
+        import contextlib
+        import io
+        from autoreg_pkg.flow import _do_sms_code
+        from autoreg_pkg.sms import SmsOrder, SmsProvider, SmsResult
+        secret_code = "847291"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            adapter_path = root / "a.yaml"
+            adapter_path.write_text("name: a\nsteps:\n  - log: hi\n", encoding="utf-8")
+            settings = Settings(home=root)
+            ctx = FlowContext(
+                settings=settings, adapter=load_adapter(adapter_path), store=None,
+                run_id="r1", attempt=1, email="a@example.com", password="pw",
+                mailbox=None, mail_provider=None, profile={}, profile_dir=root,
+                proxy=None, artifacts_dir=root,
+            )
+            fake_provider = mock.Mock(spec=SmsProvider)
+            fake_provider.wait_code.return_value = SmsResult(
+                code=secret_code, text=f"Code is {secret_code}",
+                order=SmsOrder(id="1", phone="+1555", provider="mock"),
+            )
+            ctx.sms_provider = fake_provider
+            ctx.sms_order = SmsOrder(id="1", phone="+1555", provider="mock")
+            out = io.StringIO()
+            with contextlib.redirect_stderr(out):
+                got = _do_sms_code(ctx, {"timeout": 1})
+            self.assertEqual(got, secret_code)
+            self.assertEqual(ctx.vars["sms_code"], secret_code)
+            self.assertNotIn(secret_code, out.getvalue())
+            self.assertNotIn(secret_code, "\n".join(ctx.log_lines))
+
+
+class Top1UpgradesTest(unittest.TestCase):
+    def test_pool_file_and_check_pool(self):
+        from autoreg_pkg.proxy import check_pool, pool_from_settings
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / ".autoreg"
+            home.mkdir(parents=True)
+            (home / "proxies.txt").write_text(
+                "# comment\nhttp://u:p@1.1.1.1:8080\nsocks5://2.2.2.2:1080\n",
+                encoding="utf-8",
+            )
+            (home / "config.yaml").write_text(
+                "proxy:\n  pool_file: proxies.txt\n", encoding="utf-8",
+            )
+            from autoreg_pkg.config import load_settings
+            settings = load_settings(home)
+            pool = pool_from_settings(settings)
+            self.assertEqual(len(pool), 2)
+
+            def fake_probe(proxy, timeout=12.0):
+                if proxy.host == "2.2.2.2":
+                    raise ProxyError("dead")
+                return {"ip": "1.1.1.1", "country_code": "US", "timezone": "America/New_York"}
+
+            with mock.patch("autoreg_pkg.proxy.probe", side_effect=fake_probe):
+                res = check_pool(pool)
+            self.assertEqual([r["ok"] for r in res], [True, False])
+            self.assertTrue(pool.health()["http://1.1.1.1:8080 (auth)"]["ok"])
+            self.assertFalse(pool.health()["socks5://2.2.2.2:1080"]["ok"])
+
+    def test_runner_circuit_breaker_and_proxy_rotation(self):
+        from autoreg_pkg.runner import run_batch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / ".autoreg"
+            home.mkdir(parents=True)
+            (home / "config.yaml").write_text(
+                "limits:\n  min_delay: 0\n  delay_jitter: 0\n  attempts: 2\n"
+                "identity:\n  align_geo: false\n"
+                "proxy:\n  health_check: false\n  pool:\n"
+                "    - http://1.1.1.1:8001\n    - http://2.2.2.2:8002\n",
+                encoding="utf-8",
+            )
+            adapter = root / "a.yaml"
+            adapter.write_text("name: brk\nmode: protocol\nsteps:\n  - log: hi\n", encoding="utf-8")
+            from autoreg_pkg.config import load_settings
+            settings = load_settings(home)
+            seen_proxies = []
+
+            def fake_run_flow(ctx):
+                seen_proxies.append(ctx.proxy.safe() if ctx.proxy else None)
+                raise ProxyError("proxy dead")
+
+            with mock.patch("autoreg_pkg.runner.run_flow", side_effect=fake_run_flow), \
+                    mock.patch("autoreg_pkg.runner.time.sleep"):
+                summary = run_batch(settings, adapter, count=5, concurrency=1,
+                                    max_consecutive_failures=2)
+            self.assertEqual(summary.failed, 2)
+            self.assertTrue(any("circuit breaker" in e for e in summary.errors))
+            # Attempt 1 and Attempt 2 rotated to a second proxy on ProxyError
+            self.assertEqual(len(set(seen_proxies[:2])), 2)
+
+    def test_when_unless_and_wait_any(self):
+        from autoreg_pkg.flow import _do_wait_any, _should_skip_step, normalize_step
+        from autoreg_pkg.identity import make_profile
+        from autoreg_pkg.protocol import run_protocol_flow
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ap = root / "cond.yaml"
+            ap.write_text(
+                "name: cond\nmode: protocol\nsteps:\n"
+                "  - action: set\n    flag: yes\n"
+                "  - action: set\n    ran_when: true\n    when: {var: flag, equals: yes}\n"
+                "  - action: set\n    skipped_when: true\n    when: {var: flag, equals: no}\n"
+                "  - action: set\n    skipped_unless: true\n    unless: {var: flag, exists: true}\n",
+                encoding="utf-8",
+            )
+            settings = Settings(home=root)
+            settings.paths.ensure()
+            ctx = FlowContext(
+                settings=settings, adapter=load_adapter(ap), store=None, run_id="r1", attempt=1,
+                email="a@x.test", password="pw", mailbox=None, mail_provider=None,
+                profile=make_profile("cond", os_name="windows"), profile_dir=root,
+                proxy=None, artifacts_dir=root,
+            )
+            run_protocol_flow(ctx)
+            self.assertTrue(ctx.vars.get("ran_when"))
+            self.assertNotIn("skipped_when", ctx.vars)
+            self.assertNotIn("skipped_unless", ctx.vars)
+
+            # wait_any: ok match, fast error match, timeout
+            class FakeLoc:
+                def __init__(self, visible, text=""):
+                    self._visible = visible
+                    self._text = text
+                    self.first = self
+
+                def count(self):
+                    return 1 if self._visible else 0
+
+                def is_visible(self):
+                    return self._visible
+
+                def inner_text(self):
+                    return self._text
+
+            class FakePage:
+                def __init__(self, mapping):
+                    self.mapping = mapping
+                    self.url = "https://x.test"
+
+                def locator(self, sel):
+                    return self.mapping.get(sel, FakeLoc(False))
+
+            ctx.page = FakePage({"#ok": FakeLoc(True)})
+            self.assertEqual(_do_wait_any(ctx, {"ok": "#ok", "error": "#err", "timeout": 1}), "#ok")
+            self.assertEqual(ctx.vars["wait_any_matched"], "#ok")
+
+            ctx.page = FakePage({"#err": FakeLoc(True, "Email already exists")})
+            with self.assertRaises(FlowError) as cm:
+                _do_wait_any(ctx, {"ok": "#ok", "error": "#err", "timeout": 1})
+            self.assertIn("Email already exists", str(cm.exception))
+
+            ctx.page = FakePage({})
+            with self.assertRaises(FlowError):
+                _do_wait_any(ctx, {"ok": "#ok", "error": "#err", "timeout": 0.1, "poll": 0.02})
+
+    def test_captcha_balance_and_check_balance(self):
+        from autoreg_pkg.captcha import CapSolver, CaptchaSpec, TwoCaptcha, check_balance
+        r2c = mock.Mock(status_code=200)
+        r2c.json.return_value = {"status": 1, "request": "12.34"}
+        with mock.patch("requests.get", return_value=r2c):
+            bal = TwoCaptcha(CaptchaSpec(provider="2captcha", extra={"key": "k"})).balance()
+        self.assertEqual(bal, 12.34)
+
+        rcs = mock.Mock(status_code=200)
+        rcs.json.return_value = {"errorId": 0, "balance": 55.5}
+        with mock.patch("requests.post", return_value=rcs):
+            bal2 = CapSolver(CaptchaSpec(provider="capsolver", extra={"key": "k"})).balance()
+        self.assertEqual(bal2, 55.5)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "config.yaml").write_text(
+                "captcha:\n  default: capsolver\n  providers:\n    capsolver: {key: k}\n",
+                encoding="utf-8",
+            )
+            from autoreg_pkg.config import load_settings
+            with mock.patch("requests.post", return_value=rcs):
+                self.assertEqual(check_balance(load_settings(root)), 55.5)
+
+    def test_recon_auth_stack_and_detected_sitekey(self):
+        from autoreg_pkg.recon import _build_skeleton, _detect_auth_stacks
+        stacks = _detect_auth_stacks(
+            [{"url": "https://proj.supabase.co/auth/v1/signup"}],
+            {"scripts": ["https://cdn.example/app.js"], "iframes": [], "html": ""},
+        )
+        self.assertIn("supabase_gotrue", stacks)
+        skel = _build_skeleton("https://x.test/signup", "https://x.test/signup", {
+            "protections": ["cloudflare_turnstile"],
+            "captcha": {"type": "turnstile", "sitekey": "0x4REALKEY", "callback": "onCf", "action": "reg"},
+            "controls": [],
+        })
+        self.assertEqual(skel["captcha"]["sitekey"], "0x4REALKEY")
+        self.assertEqual(skel["captcha"]["callback"], "onCf")
+        self.assertEqual(skel["captcha"]["action"], "reg")
+
+    def test_store_runs_stats_and_filtered_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(home=Path(tmp))
+            store = Store(settings)
+            try:
+                store.upsert_account(
+                    service="svc", email="v@x.test", password="pw1", status="verified",
+                    proxy="http://1.1.1.1:80 (auth)", proxy_secret="http://u:p@1.1.1.1:80",
+                )
+                store.upsert_account(service="svc", email="p@x.test", password="pw2", status="pending")
+                store.record_run(run_id="r1", service="svc", email="v@x.test",
+                                 status="success", started_at="2026-12-11T00:00:00Z")
+                store.record_run(run_id="r2", service="svc", email="f@x.test",
+                                 status="failed", started_at="2026-12-11T00:01:00Z",
+                                 error="timeout", meta={"kind": "proxy"})
+                runs = store.list_runs(service="svc", status="failed")
+                self.assertEqual(len(runs), 1)
+                self.assertEqual(runs[0]["meta"]["kind"], "proxy")
+                st = store.stats(service="svc")
+                self.assertEqual(st["accounts"]["by_status"]["verified"], 1)
+                self.assertEqual(st["runs"]["errors_by_kind"]["proxy"], 1)
+                self.assertEqual(st["runs"]["success_rate"], 0.5)
+                out_path = Path(tmp) / "verified.json"
+                store.export(out_path, include_secrets=True, service="svc", status="verified")
+                exported = json.loads(out_path.read_text(encoding="utf-8"))
+                self.assertEqual(len(exported), 1)
+                self.assertEqual(exported[0]["email"], "v@x.test")
+                self.assertEqual(exported[0]["proxy_secret"], "http://u:p@1.1.1.1:80")
+            finally:
+                store.close()
+
+    def test_mcp_server_initialize_list_and_calls(self):
+        import autoreg_mcp
+        init_res = autoreg_mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+        self.assertEqual(init_res["result"]["serverInfo"]["name"], "autoreg")
+        tools_res = autoreg_mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+        names = {t["name"] for t in tools_res["result"]["tools"]}
+        self.assertIn("autoreg_doctor", names)
+        self.assertIn("autoreg_run", names)
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Settings(home=Path(tmp))
+            store = Store(settings)
+            store.upsert_account(service="mcp", email="a@mcp.test", password="super-secret-pw", status="verified")
+            store.close()
+            doc_res = autoreg_mcp.handle_request({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {"name": "autoreg_doctor", "arguments": {"home": tmp}},
+            })
+            self.assertFalse(doc_res["result"]["isError"])
+            val_res = autoreg_mcp.handle_request({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {"name": "autoreg_adapters_validate", "arguments": {"all": True, "home": tmp}},
+            })
+            self.assertFalse(val_res["result"]["isError"])
+            acc_res = autoreg_mcp.handle_request({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {"name": "autoreg_accounts", "arguments": {"action": "list", "home": tmp}},
+            })
+            text = acc_res["result"]["content"][0]["text"]
+            self.assertIn("a@mcp.test", text)
+            self.assertNotIn("super-secret-pw", text)
+            stats_res = autoreg_mcp.handle_request({
+                "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+                "params": {"name": "autoreg_accounts", "arguments": {"action": "stats", "home": tmp}},
+            })
+            self.assertIn("verified", stats_res["result"]["content"][0]["text"])
 
 
 if __name__ == "__main__":

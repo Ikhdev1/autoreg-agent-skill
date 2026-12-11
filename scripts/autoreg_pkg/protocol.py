@@ -11,7 +11,9 @@ import re
 import time
 from typing import Any
 
-from .flow import FlowContext, FlowResult, _mail_opt, _retry, _run_step
+from . import captcha as captcha_mod
+from .flow import (FlowContext, FlowResult, _cleanup_sms, _do_sms_buy,
+                   _do_sms_code, _mail_opt, _retry, _run_step)
 from .util import ConfigError, FlowError, friendly_exc, redact
 
 
@@ -45,11 +47,19 @@ def run_protocol_flow(ctx: FlowContext) -> FlowResult:
         _arm_if_needed(ctx)
         steps = ctx.adapter.steps
         for index, raw in enumerate(steps, 1):
-            from .flow import normalize_step
+            from .flow import _should_skip_step, normalize_step
             step = normalize_step(raw, ctx.adapter.path, index)
+            skip_reason = _should_skip_step(ctx, step)
+            if skip_reason:
+                ctx.log(f"[{index}/{len(steps)}] {step['action']} (skipped: {skip_reason})")
+                continue
             params = dict(step["params"])
             if step["timeout"] is not None:
                 params["timeout"] = step["timeout"]
+            if step["as"] is not None:
+                params.setdefault("as", step["as"])
+            if step["retry"] is not None:
+                params.setdefault("retry", step["retry"])
             params = ctx.render(params)
             ctx.log(f"[{index}/{len(steps)}] {step['action']}")
             retries, delay = _retry(params)
@@ -72,6 +82,7 @@ def run_protocol_flow(ctx: FlowContext) -> FlowResult:
         return FlowResult(ok=True, verified=verified, verify_error=verify_error,
                           meta={"mode": "protocol", "cookies": _cookies(ctx.http)})
     finally:
+        _cleanup_sms(ctx)
         try:
             ctx.http.close()
         except Exception:
@@ -105,6 +116,12 @@ def execute_protocol_step(ctx: FlowContext, action: str, params: dict[str, Any])
         return _request(ctx, params)
     if action == "otp":
         return _otp(ctx, params)
+    if action == "captcha":
+        return _captcha(ctx, params)
+    if action == "sms_buy":
+        return _do_sms_buy(ctx, params)
+    if action == "sms_code":
+        return _do_sms_code(ctx, params)
     if action == "assert":
         return _assert(ctx, params)
     if action == "extract":
@@ -114,7 +131,7 @@ def execute_protocol_step(ctx: FlowContext, action: str, params: dict[str, Any])
             ctx.set_var(str(params["key"]), params["value"])
             return None
         for key, value in params.items():
-            if key in {"action", "optional", "timeout", "retry"}:
+            if key in {"action", "optional", "timeout", "retry", "when", "unless"}:
                 continue
             ctx.set_var(str(key), value)
         return None
@@ -213,6 +230,28 @@ def _otp(ctx: FlowContext, params: dict[str, Any]) -> Any:
     return result.code
 
 
+def _captcha(ctx: FlowContext, params: dict[str, Any]) -> str | None:
+    adapter_spec = ctx.adapter.get("captcha") or {}
+    if isinstance(adapter_spec, str):
+        adapter_spec = {"provider": adapter_spec}
+    if isinstance(adapter_spec, dict):
+        adapter_spec = ctx.render(adapter_spec)
+    merged = dict(adapter_spec) if isinstance(adapter_spec, dict) else {}
+    merged.update(params)
+    provider = str(merged.get("provider") or ctx.settings.get("captcha.default") or "none")
+    if provider in {"none", "off"}:
+        return None
+    if provider == "manual":
+        raise ConfigError("captcha provider 'manual' requires browser mode")
+    fallback_url = ctx.vars.get("signup_url") or ctx.vars.get("base_url")
+    spec = captcha_mod.spec_from(ctx.settings, merged, page_url=merged.get("page_url") or fallback_url)
+    token = captcha_mod.solve(ctx.settings, spec, page=None, proxy=ctx.proxy)
+    if token is not None:
+        ctx.set_var("captcha_token", token)
+        ctx.log(f"captcha: {spec.type} token solved (protocol)")
+    return token
+
+
 def _extract(ctx: FlowContext, params: dict[str, Any]) -> Any:
     name = params.get("as")
     if not name:
@@ -293,7 +332,10 @@ def verify_protocol(ctx: FlowContext) -> tuple[bool | None, str | None]:
             for raw in verify:
                 from .flow import normalize_step
                 step = normalize_step(raw, ctx.adapter.path, 0)
-                execute_protocol_step(ctx, step["action"], ctx.render(step["params"]))
+                params = dict(step["params"])
+                if step["as"] is not None:
+                    params.setdefault("as", step["as"])
+                execute_protocol_step(ctx, step["action"], ctx.render(params))
             return True, None
         verify = ctx.render(verify)
         if ctx.mail_provider and ctx.mailbox:

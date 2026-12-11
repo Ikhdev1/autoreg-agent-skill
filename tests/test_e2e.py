@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -523,6 +524,154 @@ class EndToEndTest(unittest.TestCase):
         self._deliver_newer_code(email)
         self._poison_voidash(home)
         self._assert_verified(home, adapter, self.base_url)
+
+    def test_10_protocol_captcha_and_sms_flow(self) -> None:
+        import threading
+        import time
+        import urllib.request
+        home = Path(tempfile.mkdtemp(prefix="autoreg-e2e-sms-"))
+        self.addCleanup(lambda: shutil.rmtree(home, ignore_errors=True))
+        adapter = home / "proto-sms.yaml"
+        adapter.write_text(
+            "name: proto-sms\n"
+            "mode: protocol\n"
+            "sms:\n"
+            "  provider: mock\n"
+            '  base: "{{base_url}}"\n'
+            "steps:\n"
+            "  - captcha:\n"
+            "      provider: static\n"
+            "      token: mock-token\n"
+            "  - sms_buy: {}\n"
+            "  - sms_code:\n"
+            "      timeout: 5\n"
+            "      interval: 0.1\n"
+            "  - assert:\n"
+            "      var: captcha_token\n"
+            "      equals: mock-token\n"
+            "  - assert:\n"
+            "      var: sms_code\n"
+            "      equals: '551199'\n",
+            encoding="utf-8",
+        )
+
+        stop_ev = threading.Event()
+
+        def deliver_soon() -> None:
+            for _ in range(300):
+                if stop_ev.is_set():
+                    return
+                with mock_site.STATE_LOCK:
+                    orders = [k for k, v in mock_site.SMS_ORDERS.items() if v["status"] == "wait"]
+                if orders:
+                    req = urllib.request.Request(
+                        f"{self.base_url}/api/sms/deliver",
+                        data=json.dumps({"id": orders[-1], "code": "551199"}).encode(),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5):
+                        return
+                time.sleep(0.05)
+
+        t = threading.Thread(target=deliver_soon, daemon=True)
+        t.start()
+        try:
+            proc = run_cli(home, ["run", str(adapter), "--count", "1",
+                                  "--var", f"base_url={self.base_url}", "--json"])
+        finally:
+            stop_ev.set()
+            t.join(timeout=2)
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout[-3000:])
+        summary = parse_json(proc)
+        self.assertEqual(summary["success"], 1, summary)
+
+        # Auto-cancel on failure after sms_buy
+        fail_adapter = home / "proto-sms-fail.yaml"
+        fail_adapter.write_text(
+            "name: proto-sms-fail\n"
+            "mode: protocol\n"
+            "attempts: 1\n"
+            "sms:\n"
+            "  provider: mock\n"
+            '  base: "{{base_url}}"\n'
+            "steps:\n"
+            "  - sms_buy: {}\n"
+            "  - assert:\n"
+            "      var: nonexistent\n"
+            "      equals: 'fail'\n",
+            encoding="utf-8",
+        )
+        with mock_site.STATE_LOCK:
+            before_ids = set(mock_site.SMS_ORDERS.keys())
+        proc2 = run_cli(home, ["run", str(fail_adapter), "--count", "1",
+                               "--var", f"base_url={self.base_url}", "--json"])
+        self.assertNotEqual(proc2.returncode, 0)
+        with mock_site.STATE_LOCK:
+            new_ids = set(mock_site.SMS_ORDERS.keys()) - before_ids
+            self.assertEqual(len(new_ids), 1)
+            cancelled = mock_site.SMS_ORDERS[next(iter(new_ids))]
+            self.assertEqual(cancelled["status"], "cancel")
+
+    def test_11_wait_any_when_stats_runs_and_export(self) -> None:
+        home = Path(tempfile.mkdtemp(prefix="autoreg-e2e-top1-"))
+        self.addCleanup(lambda: shutil.rmtree(home, ignore_errors=True))
+        adapter = home / "cond-wait-any.yaml"
+        adapter.write_text(
+            "name: cond-wait-any\n"
+            "mode: browser\n"
+            "vars:\n"
+            '  signup_url: "{{base_url}}/signup"\n'
+            "mail:\n"
+            "  provider: mock\n"
+            '  base: "{{base_url}}"\n'
+            '  code_regex: "Your code is (\\\\d{6})"\n'
+            "steps:\n"
+            '  - goto: "{{signup_url}}"\n'
+            "  - action: set\n"
+            "    run_fill: yes\n"
+            "  - action: fill\n"
+            "    target: \"#name\"\n"
+            '    value: "{{full_name}}"\n'
+            "    when: {var: run_fill, equals: yes}\n"
+            "  - fill: {target: \"#email\", value: \"{{email}}\"}\n"
+            "  - fill: {target: \"#password\", value: \"{{password}}\"}\n"
+            "  - click: \"#send-code\"\n"
+            "  - wait_for: \"#code-sent\"\n"
+            "  - otp: {target: \"#code\"}\n"
+            "  - captcha: {provider: static, token: mock-token, sitekey: mock-sitekey}\n"
+            "  - click: \"#create\"\n"
+            "  - wait_any:\n"
+            '      ok: "text=Welcome"\n'
+            '      error: "#error:not(:empty)"\n'
+            "      timeout: 15\n"
+            "verify:\n"
+            '  url: "{{base_url}}/welcome"\n'
+            '  selector: "text=Sign out"\n',
+            encoding="utf-8",
+        )
+        proc = run_cli(home, ["run", str(adapter), "--count", "1", "--engine", ENGINE,
+                              "--var", f"base_url={self.base_url}", "--json"])
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout[-3000:])
+        summary = parse_json(proc)
+        self.assertEqual(summary["verified"], 1, summary)
+
+        stats_proc = run_cli(home, ["stats", "--service", "cond-wait-any", "--json"])
+        self.assertEqual(stats_proc.returncode, 0, stats_proc.stderr)
+        stats_data = parse_json(stats_proc)
+        self.assertEqual(stats_data["accounts"]["by_status"].get("verified"), 1)
+        self.assertEqual(stats_data["runs"]["success"], 1)
+
+        runs_proc = run_cli(home, ["runs", "list", "--service", "cond-wait-any", "--json"])
+        self.assertEqual(runs_proc.returncode, 0, runs_proc.stderr)
+        runs_data = parse_json(runs_proc)
+        self.assertEqual(len(runs_data), 1)
+
+        export_path = home / "verified-only.json"
+        exp_proc = run_cli(home, ["accounts", "export", str(export_path), "--status", "verified"])
+        self.assertEqual(exp_proc.returncode, 0, exp_proc.stderr)
+        rows = json.loads(export_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(rows), 1)
 
 
 if __name__ == "__main__":

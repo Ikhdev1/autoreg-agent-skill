@@ -61,6 +61,14 @@ class CaptchaError(AutoregError):
     pass
 
 
+class SmsError(AutoregError):
+    pass
+
+
+class SmsTimeout(SmsError):
+    pass
+
+
 # --------------------------------------------------------------------------
 # time / ids
 # --------------------------------------------------------------------------
@@ -251,16 +259,20 @@ def parse_bool(value: Any, default: bool = False) -> bool:
 # --------------------------------------------------------------------------
 
 _REDACT_PATTERNS = [
-    re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[A-Za-z0-9._\-]+"),
+    re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer|basic)\s+)[A-Za-z0-9._\-+/=]+"),
     re.compile(r"(?i)((?:api[_-]?key|token|password|secret|refresh_token|access_token)\s*[:=]\s*)['\"]?[^\s'\"&,}]+"),
     re.compile(r"(?i)([?&](?:key|token|api_key|password)=)[^&\s]+"),
+    re.compile(r"(?i)([a-z][a-z0-9+.\-]*://[^:@/\s]+:)[^@/\s]+(@)"),
 ]
 
 
 def redact(text: Any) -> str:
     s = str(text)
     for pat in _REDACT_PATTERNS:
-        s = pat.sub(lambda m: m.group(1) + "***", s)
+        if pat.groups >= 2:
+            s = pat.sub(lambda m: m.group(1) + "***" + m.group(2), s)
+        else:
+            s = pat.sub(lambda m: m.group(1) + "***", s)
     return s
 
 
@@ -386,6 +398,8 @@ def classify_error(exc: BaseException) -> str:
         return "mail"
     if "captcha" in name or "captchaerror" in text:
         return "captcha"
+    if "smstimeout" in name or "smserror" in name or "smstimeout" in text or "smserror" in text:
+        return "sms"
     if "proxy" in name or "proxyerror" in text:
         return "proxy"
     if "config" in name or "render" in name or "configerror" in text \

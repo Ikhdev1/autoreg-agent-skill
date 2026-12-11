@@ -4,17 +4,20 @@ The pack never invents a new identity per request. One account gets one profile;
 the profile is stored as JSON and the browser's persistent `user_data_dir`
 keeps cookies and storage across runs.
 
-## Engine matrix (verified 2026-10-24)
+## Engine matrix (updated Dec 2026)
 
 | Engine | Rendering | Fingerprint control | `add_init_script` | Best use |
 |---|---|---|---|---|
-| `camoufox` | Firefox 156 / Gecko | Full generated fingerprint: UA, platform, screen, WebGL, fonts, voices, media devices, canvas/audio noise seeds, WebRTC | Not needed | Turnstile, Cloudflare, fingerprint-sensitive |
-| `patchright` | Chromium 153 | Real native values + Playwright context options: locale, timezone, screen size, DPR, proxy, persistent profile | **Ignored by design** | General JS signup, no heavy bot defense |
-| `invisible` | Firefox / invisible_playwright | Full fingerprint engine (C++), humanized input, `profile_dir` persistence | Not needed | The strongest bundled option; used by `--engine auto` for stealth |
+| `camoufox` | Firefox 156–159 / Gecko (`fpgen`) | Full generated fingerprint: UA, platform, screen, WebGL, fonts, voices, media devices, canvas/audio noise seeds, WebRTC | Not needed | Turnstile, Cloudflare, fingerprint-sensitive |
+| `cloakbrowser` | Patched Chromium | Persistent `.cloakbrowser-seed`, optional humanize/geoip | Not needed | Patched Chromium stealth without manual overrides |
+| `invisible` | Firefox / `invisible_playwright` | Full fingerprint engine (C++), humanized input, `profile_dir` persistence | Not needed | Strongest Gecko stealth (`--engine invisible`) |
+| `patchright` | Chromium 153+ | Real native values + Playwright context options: locale, timezone, screen size, DPR, proxy, persistent profile | **Ignored by design** | General JS signup, no heavy bot defense |
 | `playwright` | Chromium (cached build) | Context options + init-script overrides (platform, hardware, screen avail, WebGL) | Works | When you explicitly need an override; easiest to detect |
 
-`--engine auto` picks Camoufox only when the adapter sets `stealth: true`;
-otherwise it picks Patchright. `invisible` is available explicitly.
+`--engine auto` picks Camoufox when `stealth: true` (falling back to
+`cloakbrowser`, `invisible`, `patchright`, `playwright`), otherwise Patchright.
+Note: `camoufox` 0.5.9 expects `playwright < 1.63` as a peer dependency; keep
+that pin if you run Camoufox alongside Playwright.
 
 ## 2026 field notes from the source farms
 
@@ -177,6 +180,8 @@ Expected behavior:
 
 - Camoufox: hardware/device-memory/WebGL are skipped (its own fingerprint wins);
   screen width/height, locale, timezone, platform and `webdriver` must match.
+- CloakBrowser / `invisible`: engine-owned hardware and screen geometry are
+  skipped; locale, timezone, platform and `webdriver` must match.
 - Patchright: hardware concurrency, screen (including avail), DPR, locale,
   timezone, platform and `webdriver` must match native values.
 - Playwright: all compared fields must match the init-script overrides.

@@ -1,0 +1,35 @@
+# Email + SMS verification signup template using built-in sms_buy / sms_code.
+name: sms-email-signup
+description: Browser signup with email OTP, built-in SMS verification, and Turnstile
+mode: browser
+stealth: true
+engine: auto
+vars:
+  signup_url: "{{base_url}}/signup"
+mail:
+  provider: voidash
+  code_regex: "(?<!\\d)(\\d{6})(?!\\d)"
+  subject_contains: "verification"
+sms:
+  provider: herosms
+  service: ot
+  country: "0"
+captcha:
+  provider: capsolver
+  type: turnstile
+steps:
+  - goto: "{{signup_url}}"
+  - wait_for: "input[type=email]"
+  - fill: {target: "input[type=email]", value: "{{email}}"}
+  - fill: {target: "input[type=password]", value: "{{password}}"}
+  - sms_buy: {}
+  - fill: {target: "input[type=tel]", value: "{{phone}}"}
+  - click: "button[data-action=send-sms]"
+  - sms_code: {target: "input[name=sms_code]", timeout: 180}
+  - otp: {target: "input[name=email_code]"}
+  - captcha: {}
+  - click: "button[type=submit]"
+  - wait_for: {target: "text=Welcome", timeout: 30}
+verify:
+  url: "{{base_url}}/welcome"
+  selector: "text=Sign out"

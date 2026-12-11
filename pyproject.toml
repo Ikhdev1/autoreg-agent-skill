@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "autoreg-agent-skill"
+version = "1.1.0"
+description = "Account registration automation for AI agents: reusable YAML signup workflows, multi-engine browsers, HTTP mode, email/SMS OTP verification, and encrypted storage."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "PyYAML>=6.0",
+  "cryptography>=45",
+  "requests>=2.32",
+  "curl_cffi>=0.16",
+  "playwright>=1.60",
+  "patchright>=1.63",
+  "camoufox>=0.5",
+]
+
+[project.optional-dependencies]
+stealth = [
+  "cloakbrowser>=0.8",
+  "invisible-playwright>=0.63",
+]
+all = [
+  "cloakbrowser>=0.8",
+  "invisible-playwright>=0.63",
+  "nodriver>=0.50",
+  "zendriver>=0.20",
+]
+dev = [
+  "pytest>=8.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

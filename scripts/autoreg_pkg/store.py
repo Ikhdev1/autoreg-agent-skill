@@ -325,21 +325,97 @@ class Store:
         append_jsonl(self.settings.paths.runs / f"{run_id}.jsonl", event)
 
     def recent_runs(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = self.conn.execute(
-            "SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,)
-        ).fetchall()
-        return [dict(r) for r in rows]
+        return self.list_runs(limit=limit)
+
+    def list_runs(self, *, service: str | None = None, status: str | None = None,
+                  run_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM runs WHERE 1=1"
+        args: list[Any] = []
+        if service:
+            sql += " AND service=?"
+            args.append(service)
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        if run_id:
+            sql += " AND run_id=?"
+            args.append(run_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(int(limit))
+        out: list[dict[str, Any]] = []
+        for row in self.conn.execute(sql, args).fetchall():
+            item = dict(row)
+            try:
+                item["meta"] = json.loads(item.get("meta") or "{}")
+            except json.JSONDecodeError:
+                item["meta"] = {}
+            out.append(item)
+        return out
+
+    def stats(self, *, service: str | None = None) -> dict[str, Any]:
+        acc_sql = "SELECT status, service, COUNT(*) c FROM accounts"
+        acc_args: list[Any] = []
+        if service:
+            acc_sql += " WHERE service=?"
+            acc_args.append(service)
+        acc_sql += " GROUP BY status, service"
+        by_status: dict[str, int] = {}
+        by_service: dict[str, int] = {}
+        acc_total = 0
+        for row in self.conn.execute(acc_sql, acc_args).fetchall():
+            c = int(row["c"])
+            acc_total += c
+            by_status[row["status"]] = by_status.get(row["status"], 0) + c
+            by_service[row["service"]] = by_service.get(row["service"], 0) + c
+
+        run_sql = "SELECT status, meta FROM runs"
+        run_args: list[Any] = []
+        if service:
+            run_sql += " WHERE service=?"
+            run_args.append(service)
+        run_rows = self.conn.execute(run_sql, run_args).fetchall()
+        run_total = len(run_rows)
+        run_ok = 0
+        run_fail = 0
+        errors_by_kind: dict[str, int] = {}
+        for row in run_rows:
+            st = row["status"]
+            if st == "success":
+                run_ok += 1
+            elif st == "failed":
+                run_fail += 1
+                try:
+                    meta = json.loads(row["meta"] or "{}")
+                except json.JSONDecodeError:
+                    meta = {}
+                kind = str(meta.get("kind") or "unknown")
+                errors_by_kind[kind] = errors_by_kind.get(kind, 0) + 1
+        completed = run_ok + run_fail
+        return {
+            "service": service,
+            "accounts": {"total": acc_total, "by_status": by_status, "by_service": by_service},
+            "runs": {
+                "total": run_total,
+                "success": run_ok,
+                "failed": run_fail,
+                "success_rate": round(run_ok / completed, 4) if completed else 0.0,
+                "errors_by_kind": errors_by_kind,
+            },
+        }
 
     # -- export ----------------------------------------------------------
     def export(self, path: str | Path, *, include_secrets: bool = False,
-               service: str | None = None) -> Path:
+               service: str | None = None, status: str | None = None) -> Path:
         p = Path(path)
-        accounts = self.list_accounts(service=service)
+        accounts = self.list_accounts(service=service, status=status)
         rows: list[dict[str, Any]] = []
         for acc in accounts:
             row = acc.public()
             if include_secrets:
                 row["password"] = self.get_password(acc.id)
+                proxy_secret = self.get_proxy(acc.id)
+                if proxy_secret:
+                    row["proxy_secret"] = proxy_secret
             rows.append(row)
         p.parent.mkdir(parents=True, exist_ok=True)
         if p.suffix.lower() == ".jsonl":
@@ -350,7 +426,7 @@ class Store:
             fields = ["id", "service", "email", "status", "profile_id", "proxy",
                       "engine", "created_at", "updated_at", "verified_at"]
             if include_secrets:
-                fields.append("password")
+                fields.extend(["password", "proxy_secret"])
             with open(p, "w", encoding="utf-8", newline="") as fh:
                 writer = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
                 writer.writeheader()

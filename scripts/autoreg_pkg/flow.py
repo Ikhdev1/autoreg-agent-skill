@@ -26,8 +26,9 @@ from .util import (ConfigError, FlowError, deep_get, friendly_exc, load_yaml,
                    parse_bool, redact, render)
 
 BROWSER_ACTIONS = {
-    "goto", "wait_for", "wait_url", "fill", "type", "click", "press",
+    "goto", "wait_for", "wait_url", "wait_any", "fill", "type", "click", "press",
     "check", "uncheck", "select", "browser_fetch", "otp", "captcha",
+    "sms_buy", "sms_code",
     "sleep", "eval", "extract", "assert", "screenshot", "log", "set",
     "mail_arm", "hook",
     "mouse_move", "mouse_click", "mouse_drag", "press_hold",
@@ -36,7 +37,8 @@ BROWSER_ACTIONS = {
     "click_by_vision",
 }
 PROTOCOL_ACTIONS = {
-    "request", "otp", "assert", "extract", "set", "log", "sleep",
+    "request", "otp", "captcha", "sms_buy", "sms_code",
+    "assert", "extract", "set", "log", "sleep",
     "mail_arm", "hook",
 }
 ALL_ACTIONS = BROWSER_ACTIONS | PROTOCOL_ACTIONS
@@ -147,9 +149,9 @@ def _has_action(steps: list[dict[str, Any]], action: str) -> bool:
 
 
 def normalize_step(raw: dict[str, Any], path: Path, index: int) -> dict[str, Any]:
-    """Return {action, params, optional, timeout, retry, as}."""
+    """Return {action, params, optional, timeout, retry, as, when, unless}."""
     action = _step_action(raw, path, index)
-    meta_keys = {"action", "optional", "timeout", "retry", "as", "params"}
+    meta_keys = {"action", "optional", "timeout", "retry", "as", "params", "when", "unless"}
     if "action" in raw:
         params = {k: v for k, v in raw.items() if k not in meta_keys}
         if isinstance(raw.get("params"), dict):
@@ -169,7 +171,86 @@ def normalize_step(raw: dict[str, Any], path: Path, index: int) -> dict[str, Any
         "timeout": raw.get("timeout"),
         "retry": raw.get("retry"),
         "as": raw.get("as"),
+        "when": raw.get("when"),
+        "unless": raw.get("unless"),
     }
+
+
+def _eval_condition(ctx: FlowContext, cond: Any) -> bool:
+    """Evaluate a `when` / `unless` condition against variables or the live page."""
+    if cond is None:
+        return True
+    rendered = render(cond, ctx.vars, strict=False)
+    if isinstance(rendered, bool):
+        return rendered
+    if isinstance(rendered, str):
+        if rendered in ctx.vars:
+            return bool(ctx.vars[rendered])
+        stripped = rendered.strip().lower()
+        return stripped not in {"", "0", "false", "no", "none", "null"}
+    if not isinstance(rendered, dict):
+        return bool(rendered)
+
+    if "var" in rendered:
+        name = str(rendered["var"])
+        actual = ctx.vars.get(name)
+        if rendered.get("exists") is not None:
+            exists = actual not in (None, "")
+            if exists != bool(rendered["exists"]):
+                return False
+        if "equals" in rendered and actual != rendered["equals"]:
+            return False
+        if "not_equals" in rendered and actual == rendered["not_equals"]:
+            return False
+        if "contains" in rendered and str(rendered["contains"]) not in str(actual or ""):
+            return False
+        if not any(k in rendered for k in ("exists", "equals", "not_equals", "contains")):
+            return bool(actual)
+
+    if "status" in rendered:
+        actual = ctx.vars.get("last_status")
+        expected = rendered["status"]
+        if isinstance(expected, list):
+            if actual not in expected:
+                return False
+        elif actual != expected:
+            return False
+
+    if "url_contains" in rendered:
+        if ctx.page is None or str(rendered["url_contains"]) not in (ctx.page.url or ""):
+            return False
+
+    if "selector" in rendered or "target" in rendered:
+        if ctx.page is None:
+            return False
+        target = rendered.get("selector") if "selector" in rendered else rendered.get("target")
+        try:
+            locator = resolve_locator(ctx.page, target)
+            if locator.count() == 0:
+                return False
+            if rendered.get("visible", True):
+                return bool(locator.first.is_visible())
+            return True
+        except Exception:
+            return False
+
+    if "js" in rendered:
+        if ctx.page is None:
+            return False
+        try:
+            return bool(ctx.page.evaluate(str(rendered["js"])))
+        except Exception:
+            return False
+
+    return True
+
+
+def _should_skip_step(ctx: FlowContext, step: dict[str, Any]) -> str | None:
+    if step.get("when") is not None and not _eval_condition(ctx, step["when"]):
+        return "when=false"
+    if step.get("unless") is not None and _eval_condition(ctx, step["unless"]):
+        return "unless=true"
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -205,6 +286,9 @@ class FlowContext:
     page: Any = None
     session: Any = None
     http: Any = None
+    sms_provider: Any = None
+    sms_order: Any = None
+    sms_completed: bool = False
     _hooks: dict[str, Callable[..., Any]] | None = None
     log_lines: list[str] = field(default_factory=list)
 
@@ -386,17 +470,26 @@ def run_browser_flow(ctx: FlowContext) -> FlowResult:
             try:
                 for index, raw in enumerate(steps, 1):
                     step = normalize_step(raw, ctx.adapter.path, index)
+                    skip_reason = _should_skip_step(ctx, step)
+                    if skip_reason:
+                        ctx.log(f"[{index}/{len(steps)}] {step['action']} (skipped: {skip_reason})")
+                        continue
                     params = dict(step["params"])
                     if step["timeout"] is not None:
                         params["timeout"] = step["timeout"]
+                    if step["as"] is not None:
+                        params.setdefault("as", step["as"])
+                    if step["retry"] is not None:
+                        params.setdefault("retry", step["retry"])
                     params = ctx.render(params)
+                    retries, delay = _retry(params)
                     ctx.log(f"[{index}/{len(steps)}] {step['action']}")
                     started = time.time()
                     try:
                         _run_step(
                             lambda: execute_browser_step(ctx, step["action"], params),
-                            retries=_retry(params)[0],
-                            delay=_retry(params)[1],
+                            retries=retries,
+                            delay=delay,
                             ctx=ctx, label=step["action"],
                         )
                     except Exception as exc:
@@ -419,6 +512,7 @@ def run_browser_flow(ctx: FlowContext) -> FlowResult:
         return FlowResult(ok=True, verified=verified, verify_error=verify_error,
                           meta={"engine": session.engine, "url": final_url})
     finally:
+        _cleanup_sms(ctx)
         ctx.session = None
 
 
@@ -495,6 +589,9 @@ def execute_browser_step(ctx: FlowContext, action: str, params: dict[str, Any]) 
     if action == "wait_url":
         pattern = params.get("url") or params.get("value")
         return page.wait_for_url(pattern, timeout=timeout)
+
+    if action == "wait_any":
+        return _do_wait_any(ctx, params)
 
     if action == "fill":
         target = _target(params)
@@ -578,6 +675,12 @@ def execute_browser_step(ctx: FlowContext, action: str, params: dict[str, Any]) 
     if action == "otp":
         return _do_otp(ctx, params)
 
+    if action == "sms_buy":
+        return _do_sms_buy(ctx, params)
+
+    if action == "sms_code":
+        return _do_sms_code(ctx, params)
+
     if action == "captcha":
         return _do_captcha(ctx, params)
 
@@ -619,7 +722,7 @@ def execute_browser_step(ctx: FlowContext, action: str, params: dict[str, Any]) 
             return None
         values = params.get("values") if isinstance(params.get("values"), dict) else params
         for key, value in values.items():
-            if key in {"action", "target", "optional", "timeout", "retry"}:
+            if key in {"action", "target", "optional", "timeout", "retry", "when", "unless"}:
                 continue
             ctx.set_var(str(key), value)
         return None
@@ -778,6 +881,50 @@ def _do_solve_slider(ctx: FlowContext, params: dict[str, Any]) -> Any:
     )
 
 
+def _do_wait_any(ctx: FlowContext, params: dict[str, Any]) -> str:
+    """Wait for either success selector(s) or error selector(s), failing fast on errors."""
+    def _as_list(val: Any) -> list[Any]:
+        if val is None:
+            return []
+        return list(val) if isinstance(val, (list, tuple)) else [val]
+
+    ok_targets = _as_list(params.get("ok") if "ok" in params else params.get("success"))
+    err_targets = _as_list(params.get("error") if "error" in params else params.get("fail"))
+    if not ok_targets and not err_targets:
+        raise ConfigError("wait_any requires ok/success or error/fail selector(s)")
+    timeout_s = float(params.get("timeout") or ctx.settings.timeout("step", 20))
+    poll_s = float(params.get("poll") or 0.25)
+    deadline = time.monotonic() + timeout_s
+    page = ctx.page
+    while True:
+        for target in ok_targets:
+            try:
+                loc = resolve_locator(page, target)
+                if loc.count() > 0 and loc.first.is_visible():
+                    matched = str(target)
+                    ctx.set_var("wait_any_matched", matched)
+                    return matched
+            except Exception:
+                pass
+        for target in err_targets:
+            try:
+                loc = resolve_locator(page, target)
+                if loc.count() > 0 and loc.first.is_visible():
+                    try:
+                        text = (loc.first.inner_text() or "").strip()[:300]
+                    except Exception:
+                        text = ""
+                    detail = f": {text}" if text else ""
+                    raise FlowError(f"wait_any matched error {target!r}{detail}")
+            except FlowError:
+                raise
+            except Exception:
+                pass
+        if time.monotonic() >= deadline:
+            raise FlowError(f"wait_any timed out after {timeout_s:.1f}s")
+        time.sleep(min(poll_s, max(0.01, deadline - time.monotonic())))
+
+
 def _do_mouse(ctx: FlowContext, action: str, params: dict[str, Any]) -> Any:
     """Mouse actions use page.mouse (trusted CDP input)."""
     from . import mouse
@@ -894,6 +1041,89 @@ def _do_otp(ctx: FlowContext, params: dict[str, Any]) -> Any:
 def _mail_opt(ctx: FlowContext, key: str) -> Any:
     mail = ctx.adapter.get("mail")
     return mail.get(key) if isinstance(mail, dict) else None
+
+
+def _sms_spec(ctx: FlowContext, params: dict[str, Any]) -> Any:
+    adapter_spec = ctx.adapter.get("sms") or {}
+    if isinstance(adapter_spec, str):
+        adapter_spec = {"provider": adapter_spec}
+    if isinstance(adapter_spec, dict):
+        adapter_spec = ctx.render(adapter_spec)
+    merged = dict(adapter_spec) if isinstance(adapter_spec, dict) else {}
+    for key in ("provider", "type", "base", "key", "api_key", "token", "service", "product", "country", "operator"):
+        if params.get(key) is not None:
+            merged[key] = params[key]
+    return merged or None
+
+
+def _do_sms_buy(ctx: FlowContext, params: dict[str, Any]) -> str:
+    from .sms import make_sms_provider
+    if ctx.sms_provider is not None:
+        if ctx.sms_order is not None and not ctx.sms_completed:
+            try:
+                ctx.sms_provider.cancel(ctx.sms_order)
+            except Exception:
+                pass
+        try:
+            ctx.sms_provider.close()
+        except Exception:
+            pass
+    spec = _sms_spec(ctx, params)
+    provider = make_sms_provider(ctx.settings, spec)
+    ctx.sms_provider = provider
+    order = provider.buy(
+        service=params.get("service"),
+        country=params.get("country"),
+        operator=params.get("operator"),
+    )
+    ctx.sms_order = order
+    ctx.sms_completed = False
+    ctx.set_var("phone", order.phone)
+    ctx.set_var("sms_order_id", order.id)
+    ctx.log(f"sms: number acquired via {provider.name}")
+    return order.phone
+
+
+def _do_sms_code(ctx: FlowContext, params: dict[str, Any]) -> str:
+    if not ctx.sms_provider or not ctx.sms_order:
+        raise FlowError("sms_code step requires a prior sms_buy step")
+    sms_cfg = ctx.adapter.get("sms")
+    cfg_regex = sms_cfg.get("code_regex") if isinstance(sms_cfg, dict) else None
+    timeout = float(params.get("timeout") or ctx.settings.timeout("sms", 300))
+    interval = float(params.get("interval") or 5.0)
+    result = ctx.sms_provider.wait_code(
+        ctx.sms_order,
+        timeout=timeout,
+        interval=interval,
+        code_regex=params.get("code_regex") or params.get("pattern") or cfg_regex,
+    )
+    ctx.set_var("sms_code", result.code)
+    ctx.sms_completed = True
+    try:
+        ctx.sms_provider.finish(ctx.sms_order)
+    except Exception as exc:
+        ctx.log(f"sms: finish failed: {friendly_exc(exc)}")
+    ctx.log("sms: code=received")
+    target = params.get("target")
+    if target and ctx.page is not None:
+        resolve_locator(ctx.page, target).fill(result.code, timeout=_timeout_ms(params, ctx))
+    return result.code
+
+
+def _cleanup_sms(ctx: FlowContext) -> None:
+    if ctx.sms_provider is not None and ctx.sms_order is not None and not ctx.sms_completed:
+        try:
+            ctx.sms_provider.cancel(ctx.sms_order)
+            ctx.log("sms: order cancelled")
+        except Exception as exc:
+            ctx.log(f"sms: cancel failed: {friendly_exc(exc)}")
+    if ctx.sms_provider is not None:
+        try:
+            ctx.sms_provider.close()
+        except Exception:
+            pass
+    ctx.sms_order = None
+    ctx.sms_provider = None
 
 
 def _do_captcha(ctx: FlowContext, params: dict[str, Any]) -> Any:
@@ -1058,8 +1288,10 @@ def verify_in_browser(ctx: FlowContext, session: BrowserSession) -> tuple[bool |
         if isinstance(verify, list):
             for index, raw in enumerate(verify, 1):
                 step = normalize_step(raw, ctx.adapter.path, index)
-                params = ctx.render(step["params"])
-                execute_browser_step(ctx, step["action"], params)
+                params = dict(step["params"])
+                if step["as"] is not None:
+                    params.setdefault("as", step["as"])
+                execute_browser_step(ctx, step["action"], ctx.render(params))
             return True, None
         if not isinstance(verify, dict):
             return False, "verify must be a mapping or list"
@@ -1071,8 +1303,10 @@ def verify_in_browser(ctx: FlowContext, session: BrowserSession) -> tuple[bool |
         if verify.get("steps"):
             for index, raw in enumerate(verify["steps"], 1):
                 step = normalize_step(raw, ctx.adapter.path, index)
-                params = ctx.render(step["params"])
-                execute_browser_step(ctx, step["action"], params)
+                params = dict(step["params"])
+                if step["as"] is not None:
+                    params.setdefault("as", step["as"])
+                execute_browser_step(ctx, step["action"], ctx.render(params))
         if verify.get("selector"):
             resolve_locator(session.page, ctx.render(verify["selector"])).wait_for(
                 state="visible", timeout=int(timeout * 1000))

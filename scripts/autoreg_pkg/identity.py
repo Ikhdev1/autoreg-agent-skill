@@ -142,11 +142,7 @@ def make_profile(seed: str, *, os_name: str | None = None,
     # Patchright ignores add_init_script by design.  Its identity must therefore
     # describe the real Chromium values, or fpcheck will (correctly) catch the
     # lie.  Playwright applies the init script, so it can diversify.
-    native_chromium = engine_key in {"patchright", "auto"}
-    if engine_key == "invisible":
-        # invisible_playwright has its own fingerprint engine; do not lie about
-        # hardware values that it will set itself.
-        profile_note = "invisible_playwright"
+    native_chromium = engine_key in {"patchright", "auto", "cloakbrowser"}
     if native_chromium:
         concurrency = max(2, os.cpu_count() or 8)
         avail_w, avail_h = width, height
@@ -184,7 +180,7 @@ def make_profile(seed: str, *, os_name: str | None = None,
         "created_at": now_iso(),
         "os": target_os,
         "engine": engine,
-        "engine_note": "invisible_playwright" if (engine or "").lower() == "invisible" else None,
+        "engine_note": engine_key if engine_key in {"invisible", "cloakbrowser"} else None,
         "locale": locale,
         "languages": languages,
         "timezone": timezone,
@@ -262,6 +258,12 @@ def init_script(profile: dict[str, Any]) -> str:
         if (param === 37446) return P.webgl.renderer;
         return orig.apply(this, arguments);
       };
+      try {
+        Object.defineProperty(proto.getParameter, 'toString', {
+          value: () => 'function getParameter() { [native code] }',
+          configurable: true,
+        });
+      } catch (e) {}
     };
     try { patch(window.WebGLRenderingContext && WebGLRenderingContext.prototype); } catch (e) {}
     try { patch(window.WebGL2RenderingContext && WebGL2RenderingContext.prototype); } catch (e) {}

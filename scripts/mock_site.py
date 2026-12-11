@@ -27,6 +27,7 @@ MAIL_TOKENS: dict[str, str] = {}   # session token -> address (Voidash-style)
 CODES: dict[str, tuple[str, float]] = {}
 ACCOUNTS: dict[str, dict[str, Any]] = {}
 SESSIONS: dict[str, str] = {}
+SMS_ORDERS: dict[str, dict[str, Any]] = {}
 FINGERPRINT: dict[str, Any] = {}
 GRID_CLICKS: list[int] = []
 SEQ = 0
@@ -256,6 +257,23 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/grid":
             _json_response(self, 200, {"clicks": list(GRID_CLICKS)})
             return
+        if path == "/api/sms/balance":
+            _json_response(self, 200, {"balance": 42.5})
+            return
+        if path == "/api/sms/status":
+            order_id = (parse_qs(parsed.query).get("id") or [""])[0]
+            with STATE_LOCK:
+                order = SMS_ORDERS.get(order_id)
+            if not order:
+                _json_response(self, 404, {"ok": False, "error": "sms order not found"})
+                return
+            _json_response(self, 200, {
+                "id": order_id,
+                "status": order["status"],
+                "code": order.get("code") or "",
+                "text": order.get("text") or "",
+            })
+            return
         _json_response(self, 404, {"ok": False, "error": "not found"})
 
     def do_POST(self) -> None:
@@ -360,6 +378,65 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 answer = "1,3,7"
             _json_response(self, 200, {"choices": [{"message": {"content": answer}}]})
+            return
+        if path == "/api/sms/buy":
+            data = _read_json(self)
+            order_id = _next_id("sms")
+            phone = f"+1555{secrets.randbelow(9_000_000) + 1_000_000}"
+            with STATE_LOCK:
+                SMS_ORDERS[order_id] = {
+                    "id": order_id,
+                    "phone": phone,
+                    "service": data.get("service") or "mock",
+                    "country": data.get("country") or "us",
+                    "status": "wait",
+                    "code": "",
+                    "text": "",
+                }
+            _json_response(self, 200, {"id": order_id, "phone": phone})
+            return
+        if path == "/api/sms/deliver":
+            data = _read_json(self)
+            order_id = str(data.get("id") or "")
+            phone = str(data.get("phone") or "")
+            code = str(data.get("code") or f"{secrets.randbelow(900_000) + 100_000}")
+            text = str(data.get("text") or f"Your SMS code is {code}")
+            with STATE_LOCK:
+                target = SMS_ORDERS.get(order_id)
+                if target is None and phone:
+                    for item in SMS_ORDERS.values():
+                        if item["phone"] == phone:
+                            target = item
+                            break
+                if target is None:
+                    _json_response(self, 404, {"ok": False, "error": "sms order not found"})
+                    return
+                target["status"] = "ok"
+                target["code"] = code
+                target["text"] = text
+            _json_response(self, 200, {"ok": True, "id": target["id"], "code": code})
+            return
+        if path == "/api/sms/cancel":
+            data = _read_json(self)
+            order_id = str(data.get("id") or "")
+            with STATE_LOCK:
+                target = SMS_ORDERS.get(order_id)
+                if target is None:
+                    _json_response(self, 404, {"ok": False, "error": "sms order not found"})
+                    return
+                target["status"] = "cancel"
+            _json_response(self, 200, {"ok": True, "id": order_id})
+            return
+        if path == "/api/sms/finish":
+            data = _read_json(self)
+            order_id = str(data.get("id") or "")
+            with STATE_LOCK:
+                target = SMS_ORDERS.get(order_id)
+                if target is None:
+                    _json_response(self, 404, {"ok": False, "error": "sms order not found"})
+                    return
+                target["finished"] = True
+            _json_response(self, 200, {"ok": True, "id": order_id})
             return
         _json_response(self, 404, {"ok": False, "error": "not found"})
 

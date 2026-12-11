@@ -19,7 +19,7 @@ else
     WINDOWS_HOME="$(cygpath -u "$WINDOWS_HOME")"
   fi
   for candidate in \
-    "$WINDOWS_HOME"/AppData/Local/Programs/Python/Python*/python.exe
+    $(ls -1d "$WINDOWS_HOME"/AppData/Local/Programs/Python/Python*/python.exe 2>/dev/null | sort -r)
   do
     if [ -x "$candidate" ]; then PY="$candidate"; break; fi
   done

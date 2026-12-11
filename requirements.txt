@@ -1,4 +1,6 @@
-playwright>=1.60
+# Python 3.10+ (tested on 3.12 / 3.13)
+# Note: camoufox 0.5.9 expects playwright < 1.63; pin playwright<1.63 if using Camoufox.
+playwright>=1.60,<1.67
 patchright>=1.63
 camoufox>=0.5
 curl_cffi>=0.16
@@ -6,6 +8,8 @@ PyYAML>=6.0
 cryptography>=45
 requests>=2.32
 
-# Optional, not required by the default engines:
-# cloakbrowser>=0.6   # patched Chromium; ~562 MB binary on first launch
-# nodriver>=0.50      # system Chrome over direct CDP; async API
+# Optional stealth engines (not required by default):
+# cloakbrowser>=0.8         # patched Chromium; downloads ~562 MB binary on first launch
+# invisible-playwright>=0.63 # C++ Firefox fingerprint engine (run: python -m invisible_playwright fetch)
+# nodriver>=0.50            # system Chrome over direct CDP (external async usage)
+# zendriver>=0.20           # async nodriver fork (external async usage)

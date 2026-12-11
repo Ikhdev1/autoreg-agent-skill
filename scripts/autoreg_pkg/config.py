@@ -21,10 +21,13 @@ DEFAULTS: dict[str, Any] = {
         "step": 20,
         "otp": 180,
         "captcha": 180,
+        "sms": 300,
     },
     "limits": {
         "concurrency": 1,
         "min_delay": 2.0,
+        "delay_jitter": 0.5,
+        "max_consecutive_failures": 0,
         "attempts": 2,
         "poll_interval": 2.0,
     },
@@ -42,6 +45,10 @@ DEFAULTS: dict[str, Any] = {
         "default": "none",
         "providers": {},
     },
+    "sms": {
+        "default": "mock",
+        "providers": {},
+    },
     "vision": {
         "default": "openai_compat",
         "providers": {},
@@ -54,6 +61,7 @@ DEFAULTS: dict[str, Any] = {
         "default": "direct",
         "strategy": "per_account",
         "pool": [],
+        "pool_file": None,
         "health_check": True,
         "required": False,
     },
@@ -64,17 +72,20 @@ CONFIG_TEMPLATE = """\
 # autoreg project settings.  Secrets belong in environment variables or .env,
 # never in this file.  ${VAR} and ${VAR:-default} are expanded on load.
 
-engine: auto                 # auto | camoufox | patchright | playwright
+engine: auto                 # auto | camoufox | cloakbrowser | invisible | patchright | playwright
 
 timeout:
   nav: 45                    # navigation, seconds
   step: 20                   # per-step default
   otp: 180                   # wait for an email code
   captcha: 180               # wait for a solver
+  sms: 300                   # wait for an SMS code
 
 limits:
   concurrency: 1             # keep at 1 unless you know the target tolerates more
   min_delay: 2.0             # seconds between account starts
+  delay_jitter: 0.5          # +/- random seconds added to min_delay
+  max_consecutive_failures: 0 # >0 stops batch automatically on N failures in a row
   attempts: 2
   poll_interval: 2.0         # mail polling interval
 
@@ -94,6 +105,9 @@ mail:
   #   email: ${OUTLOOK_EMAIL}
   #   client_id: ${OUTLOOK_CLIENT_ID}
   #   refresh_token: ${OUTLOOK_REFRESH_TOKEN}
+  # voidash: {}
+  # tigrmail:
+  #   key: ${TIGRMAIL_KEY}
   # imap:
   #   host: imap.example.com
   #   port: 993
@@ -101,14 +115,35 @@ mail:
   #   password: ${IMAP_PASSWORD}
 
 captcha:
-  default: none              # none | static | 2captcha | yescaptcha | local | manual | empty
+  default: none              # none | empty | static | 2captcha | yescaptcha | capsolver | capmonster | anticaptcha | local | manual
   providers: {}
   # 2captcha:
   #   key: ${TWOCAPTCHA_KEY}
   # yescaptcha:
   #   key: ${YESCAPTCHA_KEY}
+  # capsolver:
+  #   key: ${CAPSOLVER_KEY}
+  # capmonster:
+  #   key: ${CAPMONSTER_KEY}
+  # anticaptcha:
+  #   key: ${ANTICAPTCHA_KEY}
   # local:
   #   base: http://127.0.0.1:8889
+
+sms:
+  default: mock              # mock | herosms | 5sim | smspool | custom_http
+  providers: {}
+  # herosms:
+  #   key: ${HERO_SMS_KEY}
+  #   service: ot
+  #   country: 0
+  # 5sim:
+  #   key: ${FIVESIM_TOKEN}
+  #   country: any
+  #   operator: any
+  # smspool:
+  #   key: ${SMSPOOL_KEY}
+  #   country: 1
 
 # Vision/STT are used by solve_image_captcha and solve_audio_captcha.
 # Any OpenAI-compatible endpoint works: DashScope, OpenRouter, local vLLM/Ollama.
@@ -134,6 +169,7 @@ proxy:
   health_check: true         # probe the exit before spending a mailbox/captcha
   required: false            # fail closed when no proxy is configured
   pool: []
+  # pool_file: proxies.txt   # optional file with one proxy URL per line
   # pool:
   #   - http://user:pass@host:port
 """

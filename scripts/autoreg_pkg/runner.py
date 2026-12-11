@@ -7,10 +7,11 @@ new profile destroys the cookies that verification needs.
 from __future__ import annotations
 
 import json
+import random
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -86,7 +87,8 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
               dry_run: bool = False, no_verify: bool = False,
               var_overrides: dict[str, Any] | None = None,
               email: str | None = None, password: str | None = None,
-              stop_on_error: bool = False) -> RunSummary:
+              stop_on_error: bool = False,
+              max_consecutive_failures: int | None = None) -> RunSummary:
     adapter = load_adapter(adapter_path)
     settings.paths.ensure()
     if count < 1:
@@ -124,6 +126,10 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
         return summary
 
     lock = threading.Lock()
+    breaker = (int(max_consecutive_failures)
+               if max_consecutive_failures is not None
+               else int(settings.get("limits.max_consecutive_failures", 0) or 0))
+    consecutive_failures = 0
 
     def worker(index: int) -> dict[str, Any]:
         task = f"{adapter.name}-{index + 1}-{short_id(3)}"
@@ -140,16 +146,24 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
             futures.append(executor.submit(worker, i))
             if i < count - 1:
                 delay = float(settings.get("limits.min_delay", 2.0))
+                jitter = float(settings.get("limits.delay_jitter", 0.0) or 0.0)
                 if delay > 0:
-                    time.sleep(delay)
+                    actual_delay = max(0.0, delay + (random.uniform(-jitter, jitter) if jitter > 0 else 0.0))
+                    if actual_delay > 0:
+                        time.sleep(actual_delay)
         for future in as_completed(futures):
             try:
                 result = future.result()
+            except CancelledError:
+                continue
             except Exception as exc:
                 result = {"task": "?", "ok": False, "error": friendly_exc(exc)}
             with lock:
+                if result.get("status") == "stopped":
+                    continue
                 summary.results.append(result)
                 if result.get("ok"):
+                    consecutive_failures = 0
                     summary.success += 1
                     if result.get("status") == "verified":
                         summary.verified += 1
@@ -163,10 +177,20 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
                           f"({result.get('status')})", file=sys.stderr)
                 elif result.get("status") != "dry-run":
                     summary.failed += 1
+                    consecutive_failures += 1
                     summary.errors.append(f"{result.get('task')}: {result.get('error')}")
                     print(f"[fail] {result.get('task')}: {result.get('error')}", file=sys.stderr)
                     if stop_on_error:
                         stop.set()
+                        for pending in futures:
+                            pending.cancel()
+                    elif breaker > 0 and consecutive_failures >= breaker and not stop.is_set():
+                        stop.set()
+                        for pending in futures:
+                            pending.cancel()
+                        msg = f"circuit breaker: stopped after {consecutive_failures} consecutive failures"
+                        summary.errors.append(msg)
+                        print(f"[stop] {msg}", file=sys.stderr)
     summary.finished_at = now_iso()
     return summary
 
@@ -186,15 +210,31 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
                               "artifact_dir": str(artifact_root)}
     try:
         if stop.is_set():
-            raise FlowError("stopped by --stop-on-error")
+            return {"task": task, "ok": False, "email": email, "status": "stopped"}
 
         proxy = pool.pick(task)
         if proxy is None and bool(settings.get("proxy.required", False)):
             raise ProxyError("proxy.required is true but no live proxy is configured")
         geo = None
         if proxy is not None and bool(settings.get("proxy.health_check", True)):
-            # Probe before creating a mailbox or paying for a captcha.
-            geo = pool.probe(proxy)
+            # Probe before creating a mailbox or paying for a captcha; rotate on failure.
+            max_probes = min(len(pool), 3) if len(pool) > 1 else 1
+            last_probe_err: ProxyError | None = None
+            for probe_idx in range(max_probes):
+                try:
+                    geo = pool.probe(proxy)
+                    last_probe_err = None
+                    break
+                except ProxyError as exc:
+                    last_probe_err = exc
+                    pool.mark_bad(proxy, str(exc))
+                    if probe_idx + 1 < max_probes:
+                        nxt = pool.pick(f"{task}:probe{probe_idx + 1}")
+                        if nxt is None or nxt.safe() == proxy.safe():
+                            break
+                        proxy = nxt
+            if last_probe_err is not None:
+                raise last_probe_err
         elif bool(settings.get("identity.align_geo", True)):
             geo = _geo_for(pool, proxy)
 
@@ -340,6 +380,8 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
                 kind = classify_error(exc)
                 last_error = f"[{kind}] {friendly_exc(exc)}"
                 result["kind"] = kind
+                if proxy is not None and kind in {"proxy", "blocked", "ratelimit"}:
+                    pool.mark_bad(proxy, last_error)
                 store.record_run(run_id=run_id, service=adapter.name, email=email or "",
                                  status="failed", started_at=started_at,
                                  finished_at=now_iso(), error=last_error,
@@ -348,6 +390,12 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
                 if policy_for(kind) == "stop":
                     break
                 if attempt < attempts:
+                    if proxy is not None and kind in {"proxy", "ratelimit"} and len(pool) > 1:
+                        nxt = pool.pick(f"{task}:a{attempt + 1}")
+                        if nxt is not None and nxt.safe() != proxy.safe():
+                            proxy = nxt
+                            runtime_vars["proxy"] = proxy.safe()
+                            result["proxy"] = proxy.safe()
                     time.sleep(min(30, 2 ** attempt))
             finally:
                 carried_ids, carried_armed = set(ctx.mail_ids), ctx.mail_armed
@@ -379,7 +427,8 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
 def _safe_vars(values: dict[str, Any]) -> dict[str, Any]:
     """Variables needed to re-render verify steps, without credentials."""
     blocked = {"password", "email", "otp", "otp_link", "otp_sender", "otp_subject",
-               "captcha_token", "cookies", "proxy", "run_id", "task"}
+               "captcha_token", "sms_code", "sms_order_id", "phone",
+               "cookies", "proxy", "run_id", "task"}
     out: dict[str, Any] = {}
     for key, value in values.items():
         if key in blocked or key.startswith("_"):

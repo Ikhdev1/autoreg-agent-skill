@@ -22,7 +22,8 @@ state (profiles, encrypted accounts, ledgers, artifacts) lives in a per-project
 autoreg/
 ├── SKILL.md
 ├── scripts/autoreg.py          # CLI entry point
-├── scripts/autoreg_pkg/        # engine (flow, browser, mail, captcha, recon)
+├── scripts/autoreg_mcp.py      # zero-dependency stdio MCP server
+├── scripts/autoreg_pkg/        # engine (flow, browser, mail, sms, captcha, recon)
 ├── scripts/mock_site.py        # local end-to-end target
 ├── assets/adapters/            # templates (mock, generic, protocol)
 ├── references/                 # load only the file you need:
@@ -70,10 +71,10 @@ the result repeatable instead of a one-off guess.
 
 1. **Doctor.**
    ```bash
-   python "$AUTOREG" --home . doctor
+   python "$AUTOREG" --home . doctor --check-balances
    ```
-   Confirms engines, dependencies, home permissions, the encrypted store and
-   the default mail/captcha/proxy settings. If an engine is missing, fix that
+   Confirms engines, dependencies, home permissions, the encrypted store,
+   solver/SMS balances, and default settings. If an engine is missing, fix that
    before writing an adapter.
 
 2. **Initialize the project.**
@@ -110,8 +111,10 @@ the result repeatable instead of a one-off guess.
    ```
 
 7. **Only then scale.** Keep `--concurrency 1` until ten consecutive single
-   runs are clean. The default `limits.min_delay` is 2 seconds; do not remove it
-   to "go faster".
+   runs are clean. The default `limits.min_delay` is 2 seconds with
+   `delay_jitter: 0.5`; use `--max-failures N` (circuit breaker) on batches to
+   stop automatically on consecutive failures. Use `autoreg stats` / `runs list`
+   and `accounts export out.json --status verified` after batches.
 
 ## Choosing the execution mode
 
@@ -119,12 +122,14 @@ the result repeatable instead of a one-off guess.
 |---|---|---|
 | Plain JSON/HTTP signup, no JS challenge | `mode: protocol` | Fast, cheap, browser-like TLS via `curl_cffi` |
 | JS form, no bot defense | `mode: browser`, `patchright` | Real Chromium, persistent profile |
-| Turnstile / fingerprint-sensitive / Cloudflare | `mode: browser`, `invisible` or `camoufox`, residential proxy | C++ fingerprint engine / Gecko-level spoofing |
+| Turnstile / fingerprint-sensitive / Cloudflare | `mode: browser`, `camoufox`, `cloakbrowser`, or `invisible` + residential proxy | C++/binary fingerprint engines with persistent profiles |
 | Need a custom init-script override | `mode: browser`, `playwright` | Only stock Playwright applies `add_init_script` in this pack |
 | Interactive challenge you must pass by hand | `browser`, `--headed`, `captcha.provider: manual` | Human solves once, profile keeps the clearance cookie |
 
-`--engine auto` resolves to Camoufox when the adapter sets `stealth: true`,
-otherwise to Patchright. `--engine invisible` uses `invisible_playwright`
+`--engine auto` resolves to Camoufox when the adapter sets `stealth: true`
+(falling back to `cloakbrowser`, `invisible`, `patchright`, `playwright`),
+otherwise to Patchright. `--engine cloakbrowser` launches CloakBrowser with
+a persistent `.cloakbrowser-seed`; `--engine invisible` uses `invisible_playwright`
 (Firefox fork, C++ fingerprint engine, humanized input). Protocol runs still
 create a profile because the same account may need browser verification later.
 
@@ -143,7 +148,7 @@ patterns; the short version:
 | Gmail `+alias` or catch-all domain | `imap` provider with `alias`/`catch_all`; `assets/adapters/gmail-alias-imap.yaml` |
 | Signup and confirm split by email rate limit | `mail.defer: true` + `pending`; `assets/adapters/catchall-two-phase.yaml` |
 | New-API fork / API-key extraction | protocol mode; `references/gateway.md` |
-| Phone/SMS required | `hook` + `references/sms.md`; one number per account |
+| Phone/SMS required | built-in `sms_buy`/`sms_code` (`herosms`, `5sim`, `smspool`, `custom_http`) or `hook`; `assets/adapters/sms-email-signup.yaml`, `references/sms.md` |
 | Rate limit per exit IP | `proxy.strategy: per_account`, `proxy.health_check: true`; `references/anti-fraud.md` |
 | Turnstile widget fails under Patchright | `--engine playwright` or Camoufox; `references/captcha.md` |
 
@@ -180,22 +185,23 @@ verify:
 Variables available to every adapter: `{{email}}`, `{{password}}`,
 `{{username}}`, `{{first_name}}`, `{{last_name}}`, `{{full_name}}`,
 `{{service}}`, `{{run_id}}`, `{{profile_id}}`, plus `vars` and `--var`.
-`{{otp}}` and `{{otp_link}}` appear after an `otp` step.
+`{{otp}}` and `{{otp_link}}` appear after an `otp` step; `{{phone}}`,
+`{{sms_order_id}}`, and `{{sms_code}}` appear after `sms_buy` / `sms_code`.
 
 ## Mail, captcha, proxy
 
-- **Mail** providers: `mock`, `voidash`, `cloudflare_temp_email`, `mailtm`,
-  `mailgw`, `imap`, `outlook_graph`, `custom_http`. IMAP supports Gmail `+alias` and
-  catch-all domains (`alias`, `catch_all`, `search`, `mailboxes`). `mail.defer:
-  true` stores a `pending` account for later confirmation. Configure credentials
-  in `.autoreg/config.yaml` using `${ENV_VAR}`. Details and API contracts:
-  `references/mail.md`.
+- **Mail** providers: `mock`, `voidash`, `tigrmail`, `cloudflare_temp_email`,
+  `mailtm`, `mailgw` (check availability; can be unreachable), `imap`,
+  `outlook_graph`, `custom_http`. IMAP supports Gmail `+alias` and catch-all
+  domains (`alias`, `catch_all`, `search`, `mailboxes`). `mail.defer: true`
+  stores a `pending` account for later confirmation. Configure credentials in
+  `.autoreg/config.yaml` using `${ENV_VAR}`. Details: `references/mail.md`.
 - **Captcha** providers: `none`, `empty`, `static`, `2captcha`, `yescaptcha`,
-  `local`, `manual`. A solver returns a token; the engine injects it into
-  `cf-turnstile-response`, `h-captcha-response` or `g-recaptcha-response` and
-  calls the widget callback. The solver task carries the account proxy, so the
-  token is bound to the same exit IP. Try `empty` first on New-API forks. A
-  solver token cannot pass a Cloudflare *managed challenge* — use Camoufox with
+  `capsolver`, `capmonster`, `anticaptcha`, `local`, `manual`. Supported in both
+  `browser` and `protocol` mode (`turnstile`, `hcaptcha`, `recaptcha`,
+  `recaptcha_v3`). The solver task carries the account proxy, so the token is
+  bound to the same exit IP. Try `empty` first on New-API forks. A solver token
+  cannot pass a Cloudflare *managed challenge* — use Camoufox/CloakBrowser with
   a real profile for that. Details: `references/captcha.md`.
 - **Proxy**: `direct`, a single URL, or a pool in config. `per_account` is
   sticky by task; `align_geo` rewrites the profile timezone/locale to the exit
@@ -205,10 +211,10 @@ Variables available to every adapter: `{{email}}`, `{{password}}`,
   `solve_image_captcha` (grid → VLM → click), `solve_audio_captcha`
   (reCAPTCHA audio → STT), and `click_by_vision` (screenshot → VLM point →
   trusted click). Mouse coordinates are page-absolute.
-- **SMS**: the engine has an action hook, not a built-in provider. If the target
-  needs a phone, add an HTTP/SMS provider in a `hooks.py` and call it with
-  `- action: hook, name: ...`. Provider catalog, API shapes and a working
-  HeroSMS hook: `references/sms.md`. Do not fake a successful phone step.
+- **SMS**: built-in providers `mock`, `herosms` (`sms_activate`), `5sim`,
+  `smspool`, and `custom_http` via `- sms_buy: {}` and `- sms_code: {}` (with
+  automatic cancel/refund on flow failure and `autoreg sms test`), plus `hook`
+  for custom APIs. Details: `references/sms.md`. Do not fake a successful phone step.
 
 ## Verification and artifacts
 
@@ -238,11 +244,13 @@ Variables available to every adapter: `{{email}}`, `{{password}}`,
 
 ## Requirements
 
-- Python 3.13+, `playwright`, `patchright`, `camoufox`, `curl_cffi`, `PyYAML`,
-  `cryptography`, `requests`.
-- `invisible_playwright` for `--engine invisible` (`pip install invisible-playwright`).
-- Optional: `nodriver` (28/31 in the source Cloudflare benchmark), `cloakbrowser`
-  (562 MB binary), `zendriver` (async nodriver fork; detected, not integrated).
+- Python 3.10+ (tested on 3.12 / 3.13), `playwright`, `patchright`, `camoufox`,
+  `curl_cffi`, `PyYAML`, `cryptography`, `requests`.
+- Optional stealth engines: `cloakbrowser` (`--engine cloakbrowser`, downloads
+  ~562 MB binary on first launch) and `invisible-playwright` (`--engine invisible`,
+  requires `python -m invisible_playwright fetch`).
+- External async alternatives (detected by `doctor`, not bundled): `nodriver`,
+  `zendriver`.
 
 ## Rules that prevent most failures
 

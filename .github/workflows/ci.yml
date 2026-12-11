@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install core dependencies
+        run: python -m pip install --upgrade pip PyYAML cryptography requests
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -p "test_core.py" -v
+
+      - name: Validate bundled adapters
+        run: python scripts/autoreg.py --home ./ci-tmp adapters validate --all --json
+
+      - name: Check CLI version
+        run: python scripts/autoreg.py --version
+
+      - name: Check Bash launcher syntax (Linux)
+        if: runner.os == 'Linux'
+        run: bash -n run.sh
+
+      - name: Check PowerShell launcher syntax (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path "run.ps1"), [ref]$null, [ref]$errors) | Out-Null
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Error $_ }
+            exit 1
+          }

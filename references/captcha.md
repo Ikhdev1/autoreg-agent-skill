@@ -7,8 +7,11 @@
 | `none` | — | Skip (no widget, or browser passes on its own) |
 | `empty` | — | Send `turnstile=""`; some New-API forks accept it |
 | `static` | `token` | Tests only |
-| `2captcha` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 |
-| `yescaptcha` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 |
+| `2captcha` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 & v3 |
+| `yescaptcha` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 & v3 |
+| `capsolver` | `key` | Turnstile (`AntiTurnstileTaskProxyLess`), hCaptcha, reCAPTCHA v2 & v3 |
+| `capmonster` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 & v3 |
+| `anticaptcha` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 & v3 |
 | `local` | `base` | Theyka-compatible `createTask`/`getTask`, or `mode: 2captcha` |
 | `manual` | headed browser | Human solves; engine waits for the token |
 
@@ -18,6 +21,9 @@ captcha:
   providers:
     2captcha: {key: ${TWOCAPTCHA_KEY}}
     yescaptcha: {key: ${YESCAPTCHA_KEY}}
+    capsolver: {key: ${CAPSOLVER_KEY}}
+    capmonster: {key: ${CAPMONSTER_KEY}}
+    anticaptcha: {key: ${ANTICAPTCHA_KEY}}
     local: {base: http://127.0.0.1:8889}
 ```
 
@@ -54,14 +60,14 @@ Always set `sitekey` explicitly when recon found it; detection is a fallback.
 switch to a real solver. Do not try an empty token on a managed challenge.
 
 **Bind the solver to the signup IP.** The runner passes the account proxy into
-2captcha/YesCaptcha/local tasks. A token solved from a different IP is rejected
-or silently lowers the trust score. `proxy.required: true` prevents a direct
-fallback.
+2captcha/YesCaptcha/CapMonster/Anti-Captcha/local tasks (with proxy-aware task
+types when a proxy is active; CapSolver Turnstile uses its own proxy pool). A
+token solved from a different IP is rejected or silently lowers the trust score.
+`proxy.required: true` prevents a direct fallback.
 
-**Enterprise reCAPTCHA with `action`:** the server rejects a token without the
-matching action. Set `action` in the spec. On a live page,
-`grecaptcha.enterprise.execute(sitekey, {action})` can produce a valid token for
-free; a solver that ignores the action will not.
+**reCAPTCHA v3 and Enterprise:** set `type: recaptcha_v3`, `action`, `min_score`
+(e.g. `0.7`), and `enterprise: true` if required. Also supported in
+`mode: protocol` (`- captcha: {}`), which stores the token in `{{captcha_token}}`.
 
 ## Injection
 
@@ -180,8 +186,8 @@ guarantee: challenge markup changes.
 - Turnstile tokens are bound to the sitekey, page URL and often the visitor's
   IP. Solving on a different IP than the browser uses fails.
 - Do not poll faster than the provider's interval. Default 5 seconds.
-- Keep a solver balance check in `doctor`/runbook; an exhausted balance looks
-  like a flow failure.
+- Check solver balances before batches with `autoreg --home . doctor --check-balances`
+  (calls `getbalance` / `getBalance` on configured CAPTCHA and SMS providers).
 - The response field may be inside a shadow root or iframe. The injector covers
   the main document; add a hook for exotic widgets.
 

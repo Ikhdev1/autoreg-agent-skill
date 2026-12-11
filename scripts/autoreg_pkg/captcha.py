@@ -1,10 +1,10 @@
 """CAPTCHA solving and token injection.
 
 Supported:
-- 2captcha (Turnstile / hCaptcha / reCAPTCHA v2)
-- YesCaptcha (same task types)
+- 2captcha (Turnstile / hCaptcha / reCAPTCHA v2 & v3)
+- YesCaptcha / CapSolver / CapMonster / Anti-Captcha (createTask/getTaskResult)
 - local solver with a Theyka-compatible createTask/getTask API
-- static token (tests) and manual (headed browser)
+- static token (tests), empty (New-API forks), and manual (headed browser)
 
 Token injection is deliberately conservative: fill the hidden response field,
 dispatch input/change, expose `window.__autoreg_captcha_token`, and call the
@@ -17,6 +17,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import requests
 
@@ -33,6 +34,8 @@ class CaptchaSpec:
     callback: str | None = None
     action: str | None = None
     cdata: str | None = None
+    min_score: float | None = None
+    enterprise: bool = False
     timeout: float = 180.0
     interval: float = 5.0
     page_url: str | None = None
@@ -52,16 +55,19 @@ def spec_from(settings: Settings, spec: Any, *, page_url: str | None = None) -> 
     merged = dict(spec)
     provider_name = str(merged.get("provider") or settings.get("captcha.default") or "none")
     provider_cfg = (settings.provider("captcha", provider_name, merged)
-                    if provider_name not in {"none", "static", "manual"} else {})
+                    if provider_name not in {"none", "empty", "static", "manual"} else {})
     base = merged.get("base") or provider_cfg.get("base")
+    min_score = merged.get("min_score")
     return CaptchaSpec(
-        type=str(merged.get("captcha_type") or merged.get("kind") or "turnstile"),
+        type=str(merged.get("captcha_type") or merged.get("kind") or merged.get("type") or "turnstile"),
         sitekey=merged.get("sitekey") or merged.get("websiteKey"),
         provider=provider_name,
         token=merged.get("token"),
         callback=merged.get("callback"),
         action=merged.get("action"),
         cdata=merged.get("cdata") or merged.get("data"),
+        min_score=float(min_score) if min_score is not None else None,
+        enterprise=bool(merged.get("enterprise", False)),
         timeout=float(merged.get("timeout") or settings.timeout("captcha", 180)),
         interval=float(merged.get("interval") or 5.0),
         page_url=merged.get("page_url") or page_url,
@@ -73,16 +79,27 @@ def spec_from(settings: Settings, spec: Any, *, page_url: str | None = None) -> 
 
 def detect(page: Any) -> dict[str, Any]:
     return page.evaluate("""(() => {
-      const pick = (sel) => document.querySelector(sel);
-      const el = pick('.cf-turnstile,[data-sitekey]') || pick('.h-captcha') || pick('.g-recaptcha');
-      let type = null, sitekey = null;
+      const all = [];
+      const walk = (root) => {
+        if (!root || !root.querySelectorAll) return;
+        for (const el of root.querySelectorAll('*')) {
+          all.push(el);
+          if (el.shadowRoot) walk(el.shadowRoot);
+        }
+      };
+      walk(document);
+      const el = all.find(e => e.matches && (e.matches('.cf-turnstile,[data-sitekey]') || e.matches('.h-captcha') || e.matches('.g-recaptcha')));
+      let type = null, sitekey = null, callback = null, action = null, cdata = null;
       if (el) {
         const cls = (el.className || '').toString();
         type = cls.includes('h-captcha') ? 'hcaptcha'
              : cls.includes('g-recaptcha') ? 'recaptcha' : 'turnstile';
         sitekey = el.getAttribute('data-sitekey') || el.getAttribute('data-hcaptcha-sitekey');
+        callback = el.getAttribute('data-callback') || el.getAttribute('data-success-callback');
+        action = el.getAttribute('data-action');
+        cdata = el.getAttribute('data-cdata');
       }
-      const frames = [...document.querySelectorAll('iframe')].map(f => f.src || '');
+      const frames = all.filter(e => e.tagName === 'IFRAME').map(f => f.src || '');
       for (const src of frames) {
         try {
           const u = new URL(src);
@@ -94,13 +111,16 @@ def detect(page: Any) -> dict[str, Any]:
           sitekey = sitekey || u.searchParams.get('sitekey') || u.searchParams.get('k');
         } catch (e) {}
       }
-      return {type, sitekey, iframes: frames};
+      return {type, sitekey, callback, action, cdata, iframes: frames};
     })()""")
 
 
 class _Solver:
     def solve(self, spec: CaptchaSpec) -> str:
         raise NotImplementedError
+
+    def balance(self) -> float | None:
+        return None
 
 
 class TwoCaptcha(_Solver):
@@ -115,17 +135,23 @@ class TwoCaptcha(_Solver):
 
     def _method(self, kind: str) -> str:
         return {"turnstile": "turnstile", "hcaptcha": "hcaptcha",
-                "recaptcha": "userrecaptcha"}.get(kind, kind)
+                "recaptcha": "userrecaptcha", "recaptcha_v3": "userrecaptcha"}.get(kind, kind)
 
     def solve(self, spec: CaptchaSpec) -> str:
-        payload = {
+        payload: dict[str, Any] = {
             "key": self.key, "method": self._method(spec.type),
             "pageurl": spec.page_url, "json": 1,
         }
-        if spec.type == "recaptcha":
+        if spec.type in {"recaptcha", "recaptcha_v3"}:
             payload["googlekey"] = spec.sitekey
         else:
             payload["sitekey"] = spec.sitekey
+        if spec.type == "recaptcha_v3":
+            payload["version"] = "v3"
+            if spec.min_score is not None:
+                payload["min_score"] = spec.min_score
+        if spec.enterprise:
+            payload["enterprise"] = 1
         if spec.action:
             payload["action"] = spec.action
         if spec.cdata:
@@ -152,54 +178,188 @@ class TwoCaptcha(_Solver):
                 raise CaptchaError(f"2captcha solve failed: {redact(data.get('request'))}")
         raise CaptchaError(f"2captcha timed out after {self.timeout:.0f}s")
 
+    def balance(self) -> float | None:
+        response = requests.get(
+            f"{self.base}/res.php",
+            params={"key": self.key, "action": "getbalance", "json": 1},
+            timeout=15,
+        )
+        data = _json(response, "2captcha getbalance")
+        if int(data.get("status", 0)) != 1:
+            raise CaptchaError(f"2captcha balance failed: {redact(data.get('request') or data)}")
+        return float(data["request"])
 
-class YesCaptcha(_Solver):
+
+class _CreateTaskSolver(_Solver):
+    provider_name = "createtask"
+    default_base = ""
+
     def __init__(self, spec: CaptchaSpec):
-        self.base = (spec.base or spec.extra.get("base") or "https://api.yescaptcha.com").rstrip("/")
+        self.base = (spec.base or spec.extra.get("base") or self.default_base).rstrip("/")
         self.key = spec.extra.get("key") or spec.extra.get("clientKey") or spec.extra.get("api_key")
         if not self.key:
-            raise ConfigError("yescaptcha provider requires key")
+            raise ConfigError(f"{self.provider_name} provider requires key")
         self.timeout = spec.timeout
         self.interval = spec.interval
 
-    def _type(self, kind: str) -> str:
-        return {"turnstile": "TurnstileTaskProxyless",
-                "hcaptcha": "HCaptchaTaskProxyless",
-                "recaptcha": "NoCaptchaTaskProxyless"}.get(kind, kind)
+    def _task_type(self, kind: str, *, has_proxy: bool) -> str:
+        if has_proxy:
+            return {
+                "turnstile": "TurnstileTask",
+                "hcaptcha": "HCaptchaTask",
+                "recaptcha": "NoCaptchaTask",
+                "recaptcha_v3": "RecaptchaV3TaskProxyless",
+            }.get(kind, kind)
+        return {
+            "turnstile": "TurnstileTaskProxyless",
+            "hcaptcha": "HCaptchaTaskProxyless",
+            "recaptcha": "NoCaptchaTaskProxyless",
+            "recaptcha_v3": "RecaptchaV3TaskProxyless",
+        }.get(kind, kind)
 
-    def solve(self, spec: CaptchaSpec) -> str:
-        task = {"type": self._type(spec.type), "websiteURL": spec.page_url,
-                "websiteKey": spec.sitekey}
+    def _build_task(self, spec: CaptchaSpec) -> dict[str, Any]:
+        has_proxy = spec.proxy is not None
+        task: dict[str, Any] = {
+            "type": self._task_type(spec.type, has_proxy=has_proxy),
+            "websiteURL": spec.page_url,
+            "websiteKey": spec.sitekey,
+        }
         if spec.action:
-            task["action"] = spec.action
+            if spec.type == "recaptcha_v3":
+                task["pageAction"] = spec.action
+            else:
+                task["action"] = spec.action
         if spec.cdata:
             task["cdata"] = spec.cdata
-        if spec.proxy:
+        if spec.type == "recaptcha_v3" and spec.min_score is not None:
+            task["minScore"] = spec.min_score
+        if spec.enterprise:
+            task["isEnterprise"] = True
+        if has_proxy:
             task.update(_proxy_fields(spec.proxy, yescaptcha=True))
-        response = requests.post(f"{self.base}/createTask",
-                                 json={"clientKey": self.key, "task": task}, timeout=30)
-        data = _json(response, "yescaptcha createTask")
+        return task
+
+    def _extract_token(self, data: dict[str, Any]) -> str | None:
+        solution = data.get("solution")
+        if isinstance(solution, dict):
+            token = (solution.get("token")
+                     or solution.get("gRecaptchaResponse")
+                     or solution.get("text"))
+            if token:
+                return str(token)
+        return None
+
+    def solve(self, spec: CaptchaSpec) -> str:
+        task = self._build_task(spec)
+        response = requests.post(
+            f"{self.base}/createTask",
+            json={"clientKey": self.key, "task": task},
+            timeout=30,
+        )
+        data = _json(response, f"{self.provider_name} createTask")
         if int(data.get("errorId", 0)) != 0:
-            raise CaptchaError(f"yescaptcha rejected task: {redact(data)}")
+            raise CaptchaError(f"{self.provider_name} rejected task: {redact(data)}")
         task_id = data.get("taskId")
         if not task_id:
-            raise CaptchaError(f"yescaptcha returned no taskId: {redact(data)}")
+            raise CaptchaError(f"{self.provider_name} returned no taskId: {redact(data)}")
         deadline = time.time() + self.timeout
         while time.time() < deadline:
             time.sleep(self.interval)
-            response = requests.post(f"{self.base}/getTaskResult",
-                                     json={"clientKey": self.key, "taskId": task_id}, timeout=30)
-            data = _json(response, "yescaptcha getTaskResult")
+            response = requests.post(
+                f"{self.base}/getTaskResult",
+                json={"clientKey": self.key, "taskId": task_id},
+                timeout=30,
+            )
+            data = _json(response, f"{self.provider_name} getTaskResult")
             if int(data.get("errorId", 0)) != 0:
-                raise CaptchaError(f"yescaptcha solve failed: {redact(data)}")
+                raise CaptchaError(f"{self.provider_name} solve failed: {redact(data)}")
             if data.get("status") == "ready":
-                token = (data.get("solution") or {}).get("token")
+                token = self._extract_token(data)
                 if not token:
-                    raise CaptchaError(f"yescaptcha returned no token: {redact(data)}")
-                return str(token)
-            if data.get("status") != "processing":
-                raise CaptchaError(f"yescaptcha unexpected status: {redact(data)}")
-        raise CaptchaError(f"yescaptcha timed out after {self.timeout:.0f}s")
+                    raise CaptchaError(f"{self.provider_name} returned no token: {redact(data)}")
+                return token
+            if data.get("status") not in {"processing", "idle", None}:
+                raise CaptchaError(f"{self.provider_name} unexpected status: {redact(data)}")
+        raise CaptchaError(f"{self.provider_name} timed out after {self.timeout:.0f}s")
+
+    def balance(self) -> float | None:
+        response = requests.post(
+            f"{self.base}/getBalance",
+            json={"clientKey": self.key},
+            timeout=15,
+        )
+        data = _json(response, f"{self.provider_name} getBalance")
+        if int(data.get("errorId", 0)) != 0:
+            raise CaptchaError(f"{self.provider_name} balance failed: {redact(data)}")
+        val = data.get("balance")
+        return float(val) if val is not None else None
+
+
+class YesCaptcha(_CreateTaskSolver):
+    provider_name = "yescaptcha"
+    default_base = "https://api.yescaptcha.com"
+
+
+class CapSolver(_CreateTaskSolver):
+    provider_name = "capsolver"
+    default_base = "https://api.capsolver.com"
+
+    def _task_type(self, kind: str, *, has_proxy: bool) -> str:
+        if has_proxy:
+            return {
+                "turnstile": "AntiTurnstileTaskProxyLess",
+                "hcaptcha": "HCaptchaTask",
+                "recaptcha": "ReCaptchaV2Task",
+                "recaptcha_v3": "ReCaptchaV3Task",
+            }.get(kind, kind)
+        return {
+            "turnstile": "AntiTurnstileTaskProxyLess",
+            "hcaptcha": "HCaptchaTaskProxyLess",
+            "recaptcha": "ReCaptchaV2TaskProxyLess",
+            "recaptcha_v3": "ReCaptchaV3TaskProxyLess",
+        }.get(kind, kind)
+
+    def _build_task(self, spec: CaptchaSpec) -> dict[str, Any]:
+        task = super()._build_task(spec)
+        if spec.type == "turnstile":
+            # CapSolver expects Turnstile action/cdata inside metadata and uses its own proxy infra.
+            for key in ("proxyType", "proxyAddress", "proxyPort", "proxyLogin", "proxyPassword"):
+                task.pop(key, None)
+            meta: dict[str, Any] = {}
+            if spec.action:
+                task.pop("action", None)
+                meta["action"] = spec.action
+            if spec.cdata:
+                task.pop("cdata", None)
+                meta["cdata"] = spec.cdata
+            if meta:
+                task["metadata"] = meta
+        return task
+
+
+class CapMonster(_CreateTaskSolver):
+    provider_name = "capmonster"
+    default_base = "https://api.capmonster.cloud"
+
+
+class AntiCaptcha(_CreateTaskSolver):
+    provider_name = "anticaptcha"
+    default_base = "https://api.anti-captcha.com"
+
+    def _task_type(self, kind: str, *, has_proxy: bool) -> str:
+        if has_proxy:
+            return {
+                "turnstile": "TurnstileTask",
+                "hcaptcha": "HCaptchaTask",
+                "recaptcha": "RecaptchaV2Task",
+                "recaptcha_v3": "RecaptchaV3TaskProxyless",
+            }.get(kind, kind)
+        return {
+            "turnstile": "TurnstileTaskProxyless",
+            "hcaptcha": "HCaptchaTaskProxyless",
+            "recaptcha": "RecaptchaV2TaskProxyless",
+            "recaptcha_v3": "RecaptchaV3TaskProxyless",
+        }.get(kind, kind)
 
 
 class LocalSolver(_Solver):
@@ -258,15 +418,16 @@ def _proxy_fields(proxy: Any, *, two_captcha: bool = False,
     username = getattr(proxy, "username", None)
     password = getattr(proxy, "password", None)
     if two_captcha:
-        fields: dict[str, Any] = {
-            "proxy": f"{host}:{port}",
+        proxy_val = f"{host}:{port}"
+        if username:
+            cred = quote(username, safe="")
+            if password:
+                cred += ":" + quote(password, safe="")
+            proxy_val = f"{cred}@{proxy_val}"
+        return {
+            "proxy": proxy_val,
             "proxytype": "SOCKS5" if socks else "HTTP",
         }
-        if username:
-            fields["proxy_user"] = username
-        if password:
-            fields["proxy_password"] = password
-        return fields
     if yescaptcha:
         fields = {
             "proxyType": "socks5" if socks else "http",
@@ -290,6 +451,26 @@ def _json(response: requests.Response, where: str) -> dict[str, Any]:
         raise CaptchaError(f"{where}: non-JSON response {redact(response.text[:200])}") from exc
 
 
+_SOLVERS: dict[str, type[_Solver]] = {
+    "2captcha": TwoCaptcha,
+    "yescaptcha": YesCaptcha,
+    "capsolver": CapSolver,
+    "capmonster": CapMonster,
+    "anticaptcha": AntiCaptcha,
+    "local": LocalSolver,
+}
+
+
+def check_balance(settings: Settings, provider_name: str | None = None) -> float | None:
+    spec = spec_from(settings, {"provider": provider_name} if provider_name else {})
+    if spec.provider in {"none", "empty", "static", "manual", "off", "false"}:
+        return None
+    solver_cls = _SOLVERS.get(spec.provider)
+    if solver_cls is None:
+        raise CaptchaError(f"Unknown captcha provider {spec.provider!r}")
+    return solver_cls(spec).balance()
+
+
 def solve(settings: Settings, spec: CaptchaSpec, page: Any = None,
           *, proxy: Any = None) -> str | None:
     if spec.provider in {"none", "off", "false"}:
@@ -303,7 +484,8 @@ def solve(settings: Settings, spec: CaptchaSpec, page: Any = None,
         return spec.token
     if spec.provider == "manual":
         return None
-    if spec.provider not in {"2captcha", "yescaptcha", "local"}:
+    solver_cls = _SOLVERS.get(spec.provider)
+    if solver_cls is None:
         raise CaptchaError(f"Unknown captcha provider {spec.provider!r}")
 
     if page is not None and (not spec.sitekey or not spec.type):
@@ -317,11 +499,7 @@ def solve(settings: Settings, spec: CaptchaSpec, page: Any = None,
     if proxy is not None:
         spec.proxy = proxy
 
-    if spec.provider == "2captcha":
-        return TwoCaptcha(spec).solve(spec)
-    if spec.provider == "yescaptcha":
-        return YesCaptcha(spec).solve(spec)
-    return LocalSolver(spec).solve(spec)
+    return solver_cls(spec).solve(spec)
 
 
 INJECT_JS = """(args) => {

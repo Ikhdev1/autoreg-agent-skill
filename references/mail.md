@@ -5,10 +5,11 @@
 | `provider` | Creates a mailbox? | Auth | Best for |
 |---|---|---|---|
 | `mock` | yes, locally | none | Tests, mock site |
-| `voidash` | yes | session key (returned) | Fast disposable inbox used by several October farms |
+| `voidash` | yes | session key (returned) | Fast disposable inbox |
+| `tigrmail` | yes | bearer API key | QA-grade disposable inbox (`POST /inboxes`) |
 | `cloudflare_temp_email` | yes | admin key (optional) | Self-hosted CF Worker temp mail |
 | `mailtm` | yes | auto account + bearer | Free public temp mail |
-| `mailgw` | yes | auto account + bearer | Second public pool (same API as mail.tm) |
+| `mailgw` | yes | auto account + bearer | Second public pool (check availability; can fail TLS/network) |
 | `imap` | fixed or alias | login or XOAUTH2 | Gmail aliases, catch-all, Outlook/Yandex/custom domain |
 | `outlook_graph` | no, fixed address | refresh token | Outlook mailboxes via Graph |
 | `custom_http` | configurable | headers | Any temp-mail HTTP API |
@@ -28,6 +29,7 @@ mail:
     mailtm: {}
     mailgw: {}
     voidash: {domain: voidash.bond}
+    tigrmail: {key: ${TIGRMAIL_KEY}}
     outlook_graph:
       email: ${OUTLOOK_EMAIL}
       client_id: ${OUTLOOK_CLIENT_ID}
@@ -103,12 +105,22 @@ The provider stores the session key in the mailbox and maps both list and detail
 responses. The key is also saved with the account (encrypted), so a deferred
 confirm can read the same inbox from a later process.
 
+## TigrMail
+
+`base` defaults to `https://api.tigrmail.com/v1` and requires `key` (`${TIGRMAIL_KEY}`).
+
+```text
+POST /inboxes              Authorization: Bearer <key> -> {"id": "...", "address": "..."}
+GET  /inboxes/{id}/messages Authorization: Bearer <key>
+```
+
 ## mail.tm
 
 `base` defaults to `https://api.mail.tm`. Without `address`/`password` the
-provider asks `/domains`, creates a random account, and logs in. It fetches the
-full body of each new message once and caches it. Public rate limits apply;
-2-second polling is safe.
+provider filters `/domains` to active entries (`isActive`), picks a domain,
+creates a random account, and logs in. It fetches the full body of each new
+message once and caches it. Public rate limits apply; 2-second polling is safe
+and HTTP 429 responses are retried automatically (honoring `Retry-After`).
 
 ## IMAP
 
@@ -234,8 +246,9 @@ marketing mail. Filters are case-insensitive substrings, not regexes.
 
 - **New mail is identified by message ID**, never by comparing local and
   server timestamps. The runner snapshots mailbox IDs at flow start.
-- **5xx is retried; 4xx fails immediately.** A 5xx means the provider cannot
-  read right now; a 4xx means the request/credentials are wrong.
+- **429 and 5xx are retried; other 4xx fail immediately.** HTTP 429 honors
+  `Retry-After` (capped at 15s); 5xx backs off automatically; other 4xx mean
+  the request/credentials are wrong.
 - **Temp-mail retention is short.** Read the mail in the same run; do not rely
   on a public inbox keeping a code for later.
 - **Polling interval** defaults to 2 seconds. Lower values mostly add load, not
@@ -252,12 +265,9 @@ marketing mail. Filters are case-insensitive substrings, not regexes.
 
 ## SMS
 
-There is no built-in SMS provider. If a target requires a phone, add a hook
-that calls your SMS API and returns the code, then use it as a normal variable:
-
-```yaml
-steps:
-  - action: hook
+Built-in providers (`mock`, `herosms`, `5sim`, `smspool`, `custom_http`) are
+available via `sms_buy` and `sms_code`, or use a `hook` for custom APIs. See
+`references/sms.md`.
     name: request_sms
   - fill: {target: "input[name=phone_code]", value: "{{sms_code}}"}
 ```

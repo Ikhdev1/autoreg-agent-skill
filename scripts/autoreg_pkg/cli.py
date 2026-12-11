@@ -13,7 +13,7 @@ from .browser import fpcheck, system_report
 from .config import ensure_home, load_settings, resolve_home
 from .flow import load_adapter
 from .identity import make_profile, public_profile, validate_profile
-from .proxy import parse_proxy, probe
+from .proxy import check_pool, parse_proxy, pool_from_settings, probe
 from .runner import load_profile, run_batch, save_profile
 from .store import Store
 from .util import ConfigError, friendly_exc, now_iso, short_id
@@ -92,6 +92,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "engine": settings.get("engine"),
             "mail_default": settings.get("mail.default"),
             "captcha_default": settings.get("captcha.default"),
+            "sms_default": settings.get("sms.default"),
             "proxy_default": settings.get("proxy.default"),
             "concurrency": settings.get("limits.concurrency"),
         },
@@ -116,6 +117,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         check("dep:curl_cffi", False, "missing (protocol mode unavailable)")
     for engine, info in report["system"]["engines"].items():
         check(f"engine:{engine}", bool(info["available"]), info["detail"])
+    for opt_name, ok in (report["system"].get("optional") or {}).items():
+        if opt_name != "curl_cffi":
+            check(f"opt:{opt_name}", bool(ok), "installed (not bundled)" if ok else "not installed (optional)")
     try:
         settings.paths.home.mkdir(parents=True, exist_ok=True)
         probe_file = settings.paths.home / ".doctor-write-test"
@@ -136,6 +140,9 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         check("mail:default", bool(settings.get("mail.default")),
               str(settings.get("mail.default")))
+    sms_def = settings.get("sms.default")
+    check("sms:default", bool(sms_def),
+          "mock (local tests only)" if sms_def == "mock" else str(sms_def))
     if args.probe:
         try:
             geo = probe(None)
@@ -143,6 +150,43 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             check("network:direct", True, f"{geo.get('ip')} {geo.get('country_code')}")
         except Exception as exc:
             check("network:direct", False, friendly_exc(exc))
+    if args.check_balances:
+        from .captcha import check_balance as captcha_balance
+        from .sms import make_sms_provider
+        balances: dict[str, Any] = {"captcha": {}, "sms": {}}
+        cap_names = list((settings.get("captcha.providers") or {}).keys())
+        cap_def = settings.get("captcha.default")
+        if cap_def and cap_def not in {"none", "empty", "static", "manual"} and cap_def not in cap_names:
+            cap_names.insert(0, str(cap_def))
+        for name in cap_names:
+            if name in {"none", "empty", "static", "manual"}:
+                continue
+            try:
+                bal = captcha_balance(settings, name)
+                balances["captcha"][name] = bal
+                check(f"balance:captcha:{name}", True, f"{bal}")
+            except Exception as exc:
+                balances["captcha"][name] = None
+                check(f"balance:captcha:{name}", False, friendly_exc(exc))
+        sms_names = list((settings.get("sms.providers") or {}).keys())
+        sms_def = settings.get("sms.default")
+        if sms_def and sms_def != "mock" and sms_def not in sms_names:
+            sms_names.insert(0, str(sms_def))
+        for name in sms_names:
+            if name == "mock":
+                continue
+            try:
+                prov = make_sms_provider(settings, name)
+                try:
+                    bal = prov.balance()
+                finally:
+                    prov.close()
+                balances["sms"][name] = bal
+                check(f"balance:sms:{name}", True, f"{bal}")
+            except Exception as exc:
+                balances["sms"][name] = None
+                check(f"balance:sms:{name}", False, friendly_exc(exc))
+        report["balances"] = balances
     if args.json:
         _emit(report, True)
     else:
@@ -239,9 +283,11 @@ def cmd_recon(args: argparse.Namespace) -> int:
     settings = load_settings(args.home)
     settings.paths.ensure()
     proxy = parse_proxy(args.proxy) if args.proxy else None
-    result = recon(settings, args.url, engine=args.engine, headed=args.headed,
+    result = recon(settings, args.url, engine=args.engine,
+                   headed=args.headed or args.interactive,
                    settle=args.settle,
-                   out_dir=Path(args.out) if args.out else None, proxy=proxy)
+                   out_dir=Path(args.out) if args.out else None,
+                   proxy=proxy, interactive=args.interactive)
     data = {"url": result.url, "out_dir": str(result.out_dir),
             "report": str(result.report), "skeleton": str(result.skeleton),
             "summary": result.summary}
@@ -265,6 +311,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         dry_run=args.dry_run, no_verify=args.no_verify,
         var_overrides=overrides, email=args.email, password=args.password,
         stop_on_error=args.stop_on_error,
+        max_consecutive_failures=args.max_failures,
     )
     _emit(summary.as_dict(), args.json)
     return 0 if summary.failed == 0 else 1
@@ -321,9 +368,10 @@ def cmd_accounts(args: argparse.Namespace) -> int:
             _emit(data, args.json)
             return 0
         if sub == "export":
+            count = len(store.list_accounts(service=args.service, status=args.status))
             path = store.export(args.path, include_secrets=args.secrets,
-                                service=args.service)
-            print(f"exported {store.count(args.service)} account(s) to {path}"
+                                service=args.service, status=args.status)
+            print(f"exported {count} account(s) to {path}"
                   + (" (with secrets)" if args.secrets else ""))
             return 0
         if sub == "delete":
@@ -388,10 +436,110 @@ def cmd_mail(args: argparse.Namespace) -> int:
 
 
 def cmd_proxy(args: argparse.Namespace) -> int:
+    if args.pool:
+        settings = load_settings(args.home)
+        settings.paths.ensure()
+        pool = pool_from_settings(settings)
+        if not pool:
+            _emit([], args.json)
+            if not args.json:
+                print("(proxy pool is empty)")
+            return 0
+        results = check_pool(pool)
+        if args.json:
+            _emit(results, True)
+        else:
+            for item in results:
+                mark = "ok  " if item["ok"] else "FAIL"
+                detail = f"{item.get('ip')} {item.get('country_code')} {item.get('latency_ms')}ms" if item["ok"] else item.get("error")
+                print(f"[{mark}] {item['proxy']}  {detail}")
+        return 0 if all(r["ok"] for r in results) else 1
+    if not args.url:
+        raise ConfigError("proxy check requires URL or --pool")
     proxy = parse_proxy(args.url)
     result = probe(proxy)
     _emit(result, args.json)
     return 0
+
+
+def cmd_runs(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home)
+    settings.paths.ensure()
+    store = Store(settings)
+    try:
+        rows = store.list_runs(
+            service=args.service, status=args.status,
+            run_id=args.run_id, limit=args.limit,
+        )
+        if args.json:
+            _emit(rows, True)
+        else:
+            for row in rows:
+                err = f"  {row['error'][:60]}" if row.get("error") else ""
+                print(f"{row['id']:>4}  {row['run_id'] or '-':<28} {row['service'] or '-':<18} "
+                      f"{row['status'] or '-':<8} {row['email'] or '-'}{err}")
+            if not rows:
+                print("(no runs)")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_stats(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home)
+    settings.paths.ensure()
+    store = Store(settings)
+    try:
+        data = store.stats(service=args.service)
+        if args.json:
+            _emit(data, True)
+        else:
+            acc = data["accounts"]
+            runs = data["runs"]
+            print(f"accounts: total={acc['total']} by_status={acc['by_status']}")
+            print(f"runs: total={runs['total']} success={runs['success']} failed={runs['failed']} "
+                  f"rate={runs['success_rate']:.1%} errors={runs['errors_by_kind']}")
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_sms(args: argparse.Namespace) -> int:
+    from .sms import make_sms_provider
+    settings = load_settings(args.home)
+    settings.paths.ensure()
+    provider = make_sms_provider(settings, args.provider)
+    try:
+        out: dict[str, Any] = {"provider": provider.name}
+        if args.balance or (not args.buy and not args.wait):
+            out["balance"] = provider.balance()
+        if args.buy or args.wait:
+            order = provider.buy(
+                service=args.service,
+                country=args.country,
+                operator=args.operator,
+            )
+            out["order_id"] = order.id
+            out["phone"] = order.phone
+            if args.wait:
+                try:
+                    res = provider.wait_code(order, timeout=args.timeout)
+                    out["code"] = res.code
+                    out["text"] = res.text
+                    try:
+                        provider.finish(order)
+                    except Exception:
+                        pass
+                except Exception:
+                    try:
+                        provider.cancel(order)
+                    except Exception:
+                        pass
+                    raise
+        _emit(out, args.json)
+        return 0
+    finally:
+        provider.close()
 
 
 def cmd_selftest(args: argparse.Namespace) -> int:
@@ -424,6 +572,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("doctor", help="check environment, engines, store and config")
     p.add_argument("--probe", action="store_true", help="probe the direct exit IP")
+    p.add_argument("--check-balances", action="store_true", help="check configured CAPTCHA and SMS balances")
     p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("profile", help="manage identities")
@@ -456,6 +605,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out")
     p.add_argument("--engine", default="auto")
     p.add_argument("--headed", action="store_true")
+    p.add_argument("--interactive", action="store_true", help="keep browser open to walk multi-step flows manually")
     p.add_argument("--settle", type=float, default=3.0)
     p.add_argument("--proxy")
     p.set_defaults(func=cmd_recon)
@@ -473,6 +623,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--email")
     p.add_argument("--password")
     p.add_argument("--stop-on-error", action="store_true")
+    p.add_argument("--max-failures", type=int, default=None, help="circuit breaker: stop after N consecutive failures")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("verify", help="re-check an account or all accounts")
@@ -498,6 +649,7 @@ def build_parser() -> argparse.ArgumentParser:
     ae.add_argument("path")
     ae.add_argument("--secrets", action="store_true")
     ae.add_argument("--service")
+    ae.add_argument("--status")
     ae.set_defaults(func=cmd_accounts)
     ad = asub.add_parser("delete")
     ad.add_argument("account_id", type=int)
@@ -521,10 +673,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--subject")
     p.set_defaults(func=cmd_mail)
 
+    p = sub.add_parser("sms", help="check SMS provider balance / buy / wait for code")
+    p.add_argument("action", choices=["test"])
+    p.add_argument("--provider")
+    p.add_argument("--balance", action="store_true")
+    p.add_argument("--buy", action="store_true")
+    p.add_argument("--wait", action="store_true")
+    p.add_argument("--service")
+    p.add_argument("--country")
+    p.add_argument("--operator")
+    p.add_argument("--timeout", type=float, default=120)
+    p.set_defaults(func=cmd_sms)
+
     p = sub.add_parser("proxy", help="check a proxy exit")
     p.add_argument("action", choices=["check"])
-    p.add_argument("url")
+    p.add_argument("url", nargs="?")
+    p.add_argument("--pool", action="store_true", help="check all proxies in configured pool / pool_file")
     p.set_defaults(func=cmd_proxy)
+
+    p = sub.add_parser("runs", help="inspect run history")
+    rsub = p.add_subparsers(dest="runs_cmd", required=True)
+    rl = rsub.add_parser("list")
+    rl.add_argument("--service")
+    rl.add_argument("--status")
+    rl.add_argument("--run-id")
+    rl.add_argument("--limit", type=int, default=50)
+    rl.set_defaults(func=cmd_runs)
+
+    p = sub.add_parser("stats", help="show account and run statistics")
+    p.add_argument("--service")
+    p.set_defaults(func=cmd_stats)
 
     p = sub.add_parser("selftest", help="run the bundled mock-site end-to-end test")
     p.add_argument("--engine", default="patchright")

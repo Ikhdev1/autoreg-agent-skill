@@ -6,27 +6,30 @@
 
 Autoreg turns a service's registration flow into a reusable YAML adapter. It combines browser and HTTP execution, email OTP retrieval, persistent account profiles, proxy routing, verification, and encrypted credential storage in one project-oriented workflow.
 
-**Release:** 1.0.2 · **Maintainer:** [@ikhdev](https://t.me/ikhdev)
+**Release:** 1.1.0 · **Maintainer:** [@ikhdev](https://t.me/ikhdev)
+
+[![CI](https://github.com/Ikhdev1/autoreg-agent-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/Ikhdev1/autoreg-agent-skill/actions/workflows/ci.yml)
 
 [Download the latest release](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Agent instructions](SKILL.md) · [Adapter reference](references/adapters.md)
 
 ## Features
 
 - **Registration flow discovery:** inspect forms, controls, requests, and protection signals; generate a report and a starter YAML adapter.
-- **Browser and HTTP execution:** run interactive flows with Patchright, Playwright, Camoufox, or optional `invisible_playwright`; use `curl_cffi` for protocol-based workflows.
-- **Email verification:** retrieve codes and confirmation links through Voidash, mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers, or a configurable HTTP provider.
+- **Browser and HTTP execution:** run interactive flows with Patchright, Playwright, Camoufox, or optional `cloakbrowser` and `invisible_playwright`; use `curl_cffi` for protocol-based workflows.
+- **Email verification:** retrieve codes and confirmation links through Voidash, TigrMail, mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers, or a configurable HTTP provider (with automatic HTTP 429/5xx retry).
+- **SMS verification:** built-in `sms_buy` / `sms_code` steps for HeroSMS (`sms_activate`), 5sim, SMSPool, and `custom_http`, with automatic order cancellation on flow failure.
 - **Persistent account context:** associate each account with its browser profile, mailbox, and proxy assignment; reuse that context across retries.
 - **Deferred confirmation:** save an account as `pending`, then restore its encrypted mailbox session in a separate `verify` process without excluding messages that arrived in the meantime.
-- **CAPTCHA integrations:** connect 2captcha, YesCaptcha, local services, or manual handling. Vision and speech-to-text workflows use separately configured model endpoints.
+- **CAPTCHA integrations:** connect 2captcha, YesCaptcha, CapSolver, CapMonster Cloud, Anti-Captcha, local services, or manual handling in both browser and protocol modes. Vision and speech-to-text workflows use separately configured model endpoints.
 - **Interaction tools:** selector-based actions, native-style input, segmented OTP fields, CDP mouse controls, and screenshot-based clicks.
 - **Encrypted storage:** protect passwords, proxy credentials, and mailbox sessions with Fernet in SQLite; export account records as JSON, CSV, or JSONL.
 - **Operational diagnostics:** environment checks, execution records, failure captures, fingerprint consistency checks, and a local end-to-end test server.
 
-The repository includes **8 adapter templates** and **14 reference guides**. Adapters describe individual services; the execution engine remains shared.
+The repository includes **9 adapter templates** and **14 reference guides**. Adapters describe individual services; the execution engine remains shared.
 
 ## Installation
 
-Requires **Python 3.13** and a browser installed for the selected engine. Docker is not required.
+Requires **Python 3.10+** (tested on **3.12** and **3.13**) and a browser installed for the selected engine. Docker is not required.
 
 ### Install from Git
 
@@ -38,14 +41,14 @@ python -m patchright install chromium
 
 ### Install from the release ZIP
 
-Download `autoreg-agent-skill-1.0.2.zip` from the [v1.0.2 release](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.0.2). The archive contains a top-level `autoreg/` directory. Extract it into the skill directory used by your agent, such as `~/.agents/skills/`.
+Download `autoreg-agent-skill-1.1.0.zip` from the [v1.1.0 release](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.1.0). The archive contains a top-level `autoreg/` directory. Extract it into the skill directory used by your agent, such as `~/.agents/skills/`.
 
 Then install the Python dependencies and the selected browser as shown above. Release assets include `SHA256SUMS.txt` for archive verification.
 
 For Windows PowerShell:
 
 ```powershell
-Expand-Archive .\autoreg-agent-skill-1.0.2.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
+Expand-Archive .\autoreg-agent-skill-1.1.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
 python -m pip install -r "$env:USERPROFILE\.agents\skills\autoreg\requirements.txt"
 python -m patchright install chromium
 ```
@@ -54,13 +57,15 @@ python -m patchright install chromium
 
 ### Optional engines
 
-`invisible_playwright` is installed separately:
+`cloakbrowser` and `invisible_playwright` are installed separately:
 
 ```bash
+python -m pip install cloakbrowser
 python -m pip install invisible-playwright
+python -m invisible_playwright fetch
 ```
 
-Select it explicitly with `--engine invisible`. Standard `auto` selection prefers Patchright; adapters with `stealth: true` prefer Camoufox when available. Camoufox requires its own browser download:
+Select them explicitly with `--engine cloakbrowser` or `--engine invisible`. Standard `auto` selection prefers Patchright; adapters with `stealth: true` prefer Camoufox when available (falling back to `cloakbrowser`, `invisible`, `patchright`, `playwright`). Camoufox requires its own browser download:
 
 ```bash
 python -m camoufox fetch
@@ -99,18 +104,35 @@ python $AUTOREG --home . doctor
 | Command | Purpose |
 |---|---|
 | `init` | Create project state, default configuration, encryption key, and adapter templates. |
-| `doctor` | Check dependencies, engines, configuration, and storage. |
-| `recon URL` | Capture a registration page and generate a report and adapter skeleton. |
-| `run ADAPTER` | Execute an adapter with configurable account count, concurrency, engine, proxy, and runtime variables. |
+| `doctor` | Check dependencies, engines, configuration, storage, and optional `--check-balances`. |
+| `recon URL` | Capture a registration page (`--interactive` for multi-step flows), detect auth stack/sitekey, and generate a skeleton. |
+| `run ADAPTER` | Execute an adapter with configurable count, concurrency, engine, proxy, `--max-failures`, and runtime variables. |
 | `verify ADAPTER` | Recheck one account or a selected group using its stored context. |
-| `accounts list/show/export/delete` | Inspect, export, or remove stored account records. |
+| `accounts list/show/export/delete` | Inspect, export (`--status`, `--secrets`), or remove stored account records. |
+| `runs list` / `stats` | Inspect run history, success rates, and error breakdown by kind. |
 | `profile new/list/show/delete/fpcheck` | Manage browser identities and check fingerprint consistency. |
 | `adapters validate PATH` | Validate a specific adapter; use `--all` to check available templates. |
 | `mail test --provider NAME` | Check mailbox access; add `--wait` to retrieve a code. |
-| `proxy check URL` | Inspect a proxy's exit IP and geographic information. |
+| `sms test --provider NAME` | Check SMS provider balance, buy a number, or wait for an SMS code. |
+| `proxy check [URL \| --pool]` | Inspect a proxy's exit IP (with HTTPS fallback) or check an entire pool / `pool_file`. |
 | `selftest` | Exercise registration, OTP, verification, and storage against the local mock service. |
 
 Run a command with `--help` for its full option list.
+
+### MCP Server Mode
+
+Autoreg includes a zero-dependency stdio MCP server (`scripts/autoreg_mcp.py`) exposing `autoreg_doctor`, `autoreg_init`, `autoreg_recon`, `autoreg_adapters_validate`, `autoreg_run`, `autoreg_verify`, and `autoreg_accounts`:
+
+```json
+{
+  "mcpServers": {
+    "autoreg": {
+      "command": "python",
+      "args": ["/path/to/autoreg/scripts/autoreg_mcp.py"]
+    }
+  }
+}
+```
 
 ## Project State and Deferred Verification
 
@@ -127,9 +149,10 @@ See [Two-phase signup and confirmation](references/two-phase.md) and [Mail provi
 ```text
 autoreg/
   SKILL.md                  Agent-facing workflow and usage instructions
-  assets/adapters/          Eight reusable adapter templates
+  assets/adapters/          Nine reusable adapter templates
   references/               Adapter, mail, proxy, CAPTCHA, and workflow guides
   scripts/autoreg.py        CLI entry point
+  scripts/autoreg_mcp.py    Zero-dependency stdio MCP server
   scripts/autoreg_pkg/      Execution engine and provider integrations
   scripts/mock_site.py      Local test service
   tests/                    Unit and browser/HTTP integration tests
@@ -137,7 +160,7 @@ autoreg/
 
 ## Verification
 
-The verified test baseline is **44 unit tests and 10 end-to-end tests**. End-to-end coverage uses the bundled local mock service and includes browser registration, protocol flows, deferred verification with a token-protected inbox, recon, input actions, and vision integration fixtures.
+The verified test baseline is **69 unit tests and 12 end-to-end tests** (plus 2 Camoufox-specific persistence/geometry E2E tests when Camoufox is fetched; 14 E2E tests total). End-to-end coverage uses the bundled local mock service and includes browser registration, protocol flows, conditional steps (`when`/`unless`) and `wait_any`, built-in SMS & CAPTCHA steps, deferred verification with a token-protected inbox, recon, input actions, and vision integration fixtures.
 
 ```bash
 cd ~/.agents/skills/autoreg
@@ -151,7 +174,7 @@ Run a complete local CLI smoke check:
 python scripts/autoreg.py --home /tmp/autoreg-selftest selftest --engine patchright
 ```
 
-The included tests do not establish compatibility with every third-party service. New targets require an adapter, appropriate provider access, and an observed registration and verification run. SMS integration is currently hook-based; no SMS provider is bundled. Vision and speech-to-text models, provider subscriptions, and browser binaries are not included in the ZIP.
+The included tests do not establish compatibility with every third-party service. New targets require an adapter, appropriate provider access, and an observed registration and verification run. Vision and speech-to-text models, provider subscriptions, and browser binaries are not included in the ZIP.
 
 ## Credential and Data Handling
 

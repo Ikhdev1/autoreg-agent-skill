@@ -6,8 +6,9 @@ import random
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Iterable
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 
@@ -81,7 +82,8 @@ def parse_proxy(value: str | None) -> Proxy | None:
         raise ProxyError(f"Proxy must include host and port: {value!r}")
     return Proxy(
         raw=raw, scheme=scheme, host=parsed.hostname, port=int(parsed.port),
-        username=parsed.username or None, password=parsed.password or None,
+        username=unquote(parsed.username) if parsed.username else None,
+        password=unquote(parsed.password) if parsed.password else None,
     )
 
 
@@ -103,18 +105,14 @@ def requests_proxies(proxy: Proxy | None) -> dict[str, str] | None:
     return proxy.requests() if proxy else None
 
 
-def probe(proxy: Proxy | None, *, timeout: float = 12.0) -> dict[str, Any]:
-    """Return exit IP geo.  Raises ProxyError with a redacted message."""
+def _probe_ip_api(proxy: Proxy | None, timeout: float) -> dict[str, Any]:
     fields = "status,message,country,countryCode,regionName,city,timezone,isp,org,as,query"
     url = f"http://ip-api.com/json/?fields={fields}"
-    try:
-        response = requests.get(url, proxies=requests_proxies(proxy), timeout=timeout)
-        response.raise_for_status()
-        data = response.json()
-    except Exception as exc:
-        raise ProxyError(f"Proxy probe failed via {proxy or 'direct'}: {redact(exc)}") from exc
+    response = requests.get(url, proxies=requests_proxies(proxy), timeout=timeout)
+    response.raise_for_status()
+    data = response.json()
     if data.get("status") != "success":
-        raise ProxyError(f"Proxy probe failed via {proxy or 'direct'}: {data.get('message', data)}")
+        raise ProxyError(f"ip-api returned {data.get('message', data)}")
     return {
         "ip": data.get("query"),
         "country": data.get("country"),
@@ -127,6 +125,39 @@ def probe(proxy: Proxy | None, *, timeout: float = 12.0) -> dict[str, Any]:
         "as": data.get("as"),
         "proxy": proxy.safe() if proxy else "direct",
     }
+
+
+def _probe_ipwho(proxy: Proxy | None, timeout: float) -> dict[str, Any]:
+    response = requests.get("https://ipwho.is/", proxies=requests_proxies(proxy), timeout=timeout)
+    response.raise_for_status()
+    data = response.json()
+    if not data.get("success", False):
+        raise ProxyError(f"ipwho.is returned {data.get('message', data)}")
+    tz = data.get("timezone") or {}
+    conn = data.get("connection") or {}
+    return {
+        "ip": data.get("ip"),
+        "country": data.get("country"),
+        "country_code": data.get("country_code"),
+        "region": data.get("region"),
+        "city": data.get("city"),
+        "timezone": tz.get("id") if isinstance(tz, dict) else tz,
+        "isp": conn.get("isp") if isinstance(conn, dict) else None,
+        "org": conn.get("org") if isinstance(conn, dict) else None,
+        "as": f"AS{conn['asn']}" if isinstance(conn, dict) and conn.get("asn") else None,
+        "proxy": proxy.safe() if proxy else "direct",
+    }
+
+
+def probe(proxy: Proxy | None, *, timeout: float = 12.0) -> dict[str, Any]:
+    """Return exit IP geo.  Raises ProxyError with a redacted message."""
+    last: Exception | None = None
+    for fn in (_probe_ip_api, _probe_ipwho):
+        try:
+            return fn(proxy, timeout)
+        except Exception as exc:
+            last = exc
+    raise ProxyError(f"Proxy probe failed via {proxy or 'direct'}: {redact(last)}") from last
 
 
 class ProxyPool:
@@ -205,6 +236,55 @@ class ProxyPool:
         return dict(self._health)
 
 
+def _load_pool_file(settings: Any, raw_path: str) -> list[str]:
+    candidate = Path(str(raw_path)).expanduser()
+    if not candidate.is_absolute():
+        home = getattr(getattr(settings, "paths", None), "home", None) or getattr(settings, "home", None)
+        if home is not None:
+            for base in (Path(home), Path(home).parent):
+                resolved = base / candidate
+                if resolved.is_file():
+                    candidate = resolved
+                    break
+    if not candidate.is_file():
+        return []
+    lines: list[str] = []
+    for line in candidate.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            lines.append(line)
+    return lines
+
+
+def check_pool(pool: ProxyPool, *, timeout: float = 12.0) -> list[dict[str, Any]]:
+    """Probe every proxy in the pool and update its health state."""
+    results: list[dict[str, Any]] = []
+    for proxy in pool.proxies:
+        started = time.monotonic()
+        try:
+            geo = probe(proxy, timeout=timeout)
+            latency_ms = int((time.monotonic() - started) * 1000)
+            pool.mark_good(proxy)
+            results.append({
+                "proxy": proxy.safe(),
+                "ok": True,
+                "latency_ms": latency_ms,
+                "ip": geo.get("ip"),
+                "country_code": geo.get("country_code"),
+                "timezone": geo.get("timezone"),
+            })
+        except ProxyError as exc:
+            latency_ms = int((time.monotonic() - started) * 1000)
+            pool.mark_bad(proxy, str(exc))
+            results.append({
+                "proxy": proxy.safe(),
+                "ok": False,
+                "latency_ms": latency_ms,
+                "error": redact(exc),
+            })
+    return results
+
+
 def pool_from_settings(settings: Any, override: str | None = None) -> ProxyPool:
     strategy = str(settings.get("proxy.strategy", "per_account"))
     if override:
@@ -213,6 +293,9 @@ def pool_from_settings(settings: Any, override: str | None = None) -> ProxyPool:
         default = settings.get("proxy.default", "direct")
         pool = settings.get("proxy.pool", []) or []
         values = list(pool)
+        pool_file = settings.get("proxy.pool_file")
+        if pool_file:
+            values.extend(_load_pool_file(settings, str(pool_file)))
         if default and default != "direct":
             values.insert(0, default)
     return ProxyPool(parse_pool(values), strategy)

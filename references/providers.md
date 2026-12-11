@@ -11,16 +11,17 @@ leads, not guarantees; test before a batch.
 
 1. **Mail:** Voidash or mail.tm for a disposable inbox; Gmail `+alias`/catch-all
    when the target blocks disposable domains; IMAP/Outlook when the account must
-   survive; tigrmail for QA-grade delivery (API key, no spam filter).
-2. **Browser:** protocol/`curl_cffi` if no JS; Camoufox or CloakBrowser for
-   fingerprint-sensitive pages; Patchright/vanilla Playwright for normal forms;
-   `invisible_playwright` (`--engine invisible`) for the strongest bundled stealth.
+   survive; `tigrmail` (built in) for QA-grade delivery (API key, no spam filter).
+2. **Browser:** protocol/`curl_cffi` if no JS; Camoufox, CloakBrowser, or
+   `invisible_playwright` (`--engine invisible`) for fingerprint-sensitive pages;
+   Patchright/vanilla Playwright for normal forms.
 3. **Proxy:** one sticky residential exit per account; health-check before
-   creating the mailbox. Free lists only after validation against the target.
-4. **Captcha:** try `empty` on New-API forks; then 2captcha/YesCaptcha/local;
-   managed Cloudflare → real browser + one headed pass.
-5. **SMS:** only if recon shows a phone field. Prefer a paid API with the right
-   country/operator; free public numbers are for low-risk targets.
+   creating the mailbox (supports `ip-api.com` with `ipwho.is` HTTPS fallback). Free
+   lists only after validation against the target.
+4. **Captcha:** try `empty` on New-API forks; then 2captcha/YesCaptcha/CapSolver/
+   CapMonster/Anti-Captcha/local; managed Cloudflare → real browser + one headed pass.
+5. **SMS:** only if recon shows a phone field. Use built-in `herosms`/`5sim`/
+   `smspool`/`custom_http` via `sms_buy`/`sms_code`, or `hook` for custom APIs.
 
 ## Mail
 
@@ -30,8 +31,8 @@ leads, not guarantees; test before a batch.
 |---|---|---|
 | `voidash` | REST | `POST /inboxes` → `address` + `session_key`; used by secondno/wispbyte/abliteration/remalt. Built in |
 | `mail.tm` | REST | No key; `POST /accounts` → token; rate-limited (~1/min/IP); domain pool small |
-| `mail.gw` | REST | Same API as mail.tm; built in as `mailgw` |
-| `tigrmail` | REST | API key from console; `POST /inboxes`, `GET /inboxes/{id}/messages`; QA-grade, no spam filter; use `custom_http` |
+| `mail.gw` | REST | Same API as mail.tm; built in as `mailgw` (verify connectivity before relying on it) |
+| `tigrmail` | REST | API key from console; `POST /inboxes`, `GET /inboxes/{id}/messages`; QA-grade, no spam filter; built in as `tigrmail` |
 | `nonecap` | REST | hCaptcha solver API; `pip install nonecap`; 100 free solves/day on the extension, paid beyond |
 | `invisible_playwright_mcp` | MCP | Same stealth Firefox engine; `browser_open/navigate/snapshot/click/type/...` tools; if the agent prefers MCP, use this instead of YAML adapters |
 | `cloudflare_temp_email` | REST | Self-hosted Worker; best retention/control; built in |
@@ -130,7 +131,7 @@ From the operator's 7-tool × 31 Cloudflare-target run:
 |---|---|---|
 | invisible_playwright | 5/5 detection suites | Firefox fork, C++ fingerprint engine, humanized input, persistent profile. First-class in this pack |
 | nodriver | 28 OK / 0 blocked | System Chrome, direct CDP; async API; detected but not integrated (persistent-context flow is Playwright-shaped) |
-| CloakBrowser | 26 OK | Patched Chromium; 562 MB binary download; optional |
+| CloakBrowser | 26 OK | Patched Chromium (`--engine cloakbrowser`); ~562 MB binary download; built in (optional install) |
 | curl_cffi | 26 OK | No browser; TLS/JA3 impersonation |
 | Patchright | 25 OK | Playwright drop-in; can fail Turnstile |
 | Camoufox | 25 OK | Gecko fingerprint; our stealth default |

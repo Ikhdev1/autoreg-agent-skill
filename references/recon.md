@@ -5,10 +5,14 @@ python "$AUTOREG" --home . recon https://target.example/signup --settle 3
 ```
 
 Optional flags: `--engine patchright|camoufox|playwright`, `--headed`,
-`--proxy`, `--out <dir>`, `--settle <seconds>`.
+`--interactive`, `--proxy`, `--out <dir>`, `--settle <seconds>`.
 
 Recon opens the page with a fresh identity, records network traffic, waits for
-the page to settle, extracts forms/controls and writes a report plus a skeleton.
+the page to settle (or pauses in `--interactive` mode while you step through a
+multi-step flow), detects protections/auth stacks (`supabase_gotrue`, `clerk`,
+`auth0`, `firebase_auth`, `aws_cognito`, `nextauth`, `new_api`, `keycloak`) and
+CAPTCHA widget parameters (`sitekey`, `callback`, `action`, `cdata`), extracts
+forms/controls, and writes `report.md` plus `skeleton.yaml`.
 
 ## Output
 

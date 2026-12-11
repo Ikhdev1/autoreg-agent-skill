@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Verify tag matches package version
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          VER="${TAG#v}"
+          PKG_VER=$(python -c "import re; print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', open('scripts/autoreg_pkg/__init__.py').read()).group(1))")
+          TOML_VER=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          if [ "$VER" != "$PKG_VER" ] || [ "$VER" != "$TOML_VER" ]; then
+            echo "Version mismatch: tag=$VER init=$PKG_VER pyproject=$TOML_VER" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build release archive and SHA256SUMS
+        run: |
+          mkdir -p dist
+          ZIP="dist/autoreg-agent-skill-${{ steps.ver.outputs.ver }}.zip"
+          git archive --format=zip --prefix=autoreg/ "${{ steps.ver.outputs.tag }}" -o "$ZIP" || git archive --format=zip --prefix=autoreg/ HEAD -o "$ZIP"
+          (cd dist && sha256sum "autoreg-agent-skill-${{ steps.ver.outputs.ver }}.zip" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Verify extracted archive
+        run: |
+          python -m pip install --upgrade pip PyYAML cryptography requests
+          mkdir -p /tmp/verify-zip
+          unzip -q "dist/autoreg-agent-skill-${{ steps.ver.outputs.ver }}.zip" -d /tmp/verify-zip
+          cd /tmp/verify-zip/autoreg
+          test "$(python scripts/autoreg.py --version)" = "${{ steps.ver.outputs.ver }}"
+          python -m unittest discover -s tests -p "test_core.py" -v
+          python scripts/autoreg.py --home /tmp/verify-home adapters validate --all --json
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          ZIP="dist/autoreg-agent-skill-${{ steps.ver.outputs.ver }}.zip"
+          gh release create "$TAG" "$ZIP" dist/SHA256SUMS.txt \
+            --title "Autoreg $TAG" \
+            --generate-notes

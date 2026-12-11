@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from . import captcha as captcha_mod
 from .browser import BrowserSession, resolve_engine
 from .config import Settings
 from .identity import host_os, make_profile
@@ -36,6 +38,17 @@ PROTECTION_SIGNATURES: dict[str, list[str]] = {
     "kasada": ["kasada", "kpsdk"],
     "akamai": ["akamai", "bm-verify", "_abck"],
     "imperva": ["incapsula", "imperva", "_incap"],
+}
+
+AUTH_STACK_SIGNATURES: dict[str, list[str]] = {
+    "supabase_gotrue": ["supabase.co/auth/v1", "/auth/v1/signup", "/auth/v1/token", "gotrue"],
+    "clerk": ["clerk.accounts", "__clerk", "clerk.dev", "/v1/client/sign_ups"],
+    "auth0": ["auth0.com", "/usernamepassword/login", "auth0-lock", "auth0.min.js"],
+    "firebase_auth": ["identitytoolkit.googleapis.com", "firebaseauth", "accounts:signUp"],
+    "aws_cognito": ["cognito-idp", "amazoncognito.com"],
+    "nextauth": ["/api/auth/csrf", "/api/auth/signin", "next-auth"],
+    "new_api": ["/api/user/register", "/api/verification", "turnstile"],
+    "keycloak": ["/realms/", "/protocol/openid-connect/"],
 }
 
 ENDPOINT_HINTS = re.compile(
@@ -90,7 +103,8 @@ class ReconResult:
 
 def recon(settings: Settings, url: str, *, engine: str = "auto",
           headed: bool = False, settle: float = 3.0,
-          out_dir: Path | None = None, proxy: Proxy | None = None) -> ReconResult:
+          out_dir: Path | None = None, proxy: Proxy | None = None,
+          interactive: bool = False) -> ReconResult:
     parsed = urlparse(url)
     host = parsed.hostname or "site"
     if parsed.port:
@@ -103,6 +117,8 @@ def recon(settings: Settings, url: str, *, engine: str = "auto",
     profile = make_profile(f"recon:{host}:{short_id()}", os_name=host_os(), engine=chosen)
     profile_dir = out / "profile"
     har_path = out / "network.har" if chosen != "camoufox" else None
+    if interactive:
+        headed = True
 
     requests_log: list[dict[str, Any]] = []
     responses: dict[str, dict[str, Any]] = {}
@@ -159,12 +175,23 @@ def recon(settings: Settings, url: str, *, engine: str = "auto",
         except Exception:
             pass
         page.wait_for_timeout(int(settle * 1000))
+        if interactive:
+            print("Interactive recon: walk through the signup steps in the browser, "
+                  "then press Enter here to capture...", file=sys.stderr, flush=True)
+            try:
+                input()
+            except EOFError:
+                pass
         try:
             dom = page.evaluate(FORM_JS)
         except Exception as exc:
             dom = {"error": redact(exc), "forms": [], "controls": [], "iframes": [],
                    "scripts": [], "bodyText": "", "cookies": "", "url": page.url,
                    "title": ""}
+        try:
+            captcha_info = captcha_mod.detect(page) or {}
+        except Exception:
+            captcha_info = {}
         final_url = page.url
         page.screenshot(path=str(out / "page.png"), full_page=True)
         html = session.content()
@@ -182,10 +209,12 @@ def recon(settings: Settings, url: str, *, engine: str = "auto",
     write_json(out / "console.json", console)
 
     protections = _detect_protection(requests_log, dom)
+    auth_stacks = _detect_auth_stacks(requests_log, dom)
     candidates = _candidate_endpoints(requests_log, responses)
     summary = {
         "url": url, "final_url": final_url, "title": dom.get("title"),
         "engine": chosen, "protections": protections,
+        "auth_stacks": auth_stacks, "captcha": captcha_info,
         "forms": dom.get("forms") or [], "controls": dom.get("controls") or [],
         "endpoints": candidates, "cookies": _cookie_names(dom.get("cookies") or ""),
         "console": console, "har": str(har_path) if har_path and har_path.is_file() else None,
@@ -214,6 +243,20 @@ def _detect_protection(requests_log: list[dict[str, Any]], dom: dict[str, Any]) 
     ).lower()
     found = []
     for name, needles in PROTECTION_SIGNATURES.items():
+        if any(needle.lower() in haystack for needle in needles):
+            found.append(name)
+    return found
+
+
+def _detect_auth_stacks(requests_log: list[dict[str, Any]], dom: dict[str, Any]) -> list[str]:
+    haystack = " ".join(
+        [item.get("url") or "" for item in requests_log]
+        + list(dom.get("scripts") or [])
+        + list(dom.get("iframes") or [])
+        + [dom.get("html") or ""]
+    ).lower()
+    found = []
+    for name, needles in AUTH_STACK_SIGNATURES.items():
         if any(needle.lower() in haystack for needle in needles):
             found.append(name)
     return found
@@ -329,7 +372,10 @@ def _build_skeleton(url: str, final_url: str, summary: dict[str, Any]) -> dict[s
         sel = _selector_for(found["code"])
         steps.append({"otp": {"target": sel} if sel else {}})
     protections = summary.get("protections") or []
-    if any("turnstile" in p for p in protections):
+    detected_captcha = summary.get("captcha") or {}
+    if detected_captcha.get("type"):
+        kind = str(detected_captcha["type"])
+    elif any("turnstile" in p for p in protections):
         kind = "turnstile"
     elif any("hcaptcha" in p for p in protections):
         kind = "hcaptcha"
@@ -337,9 +383,19 @@ def _build_skeleton(url: str, final_url: str, summary: dict[str, Any]) -> dict[s
         kind = "recaptcha"
     else:
         kind = None
+    sitekey = detected_captcha.get("sitekey") or "TODO"
     if kind:
-        steps.append({"captcha": {"provider": "none", "type": kind,
-                                  "sitekey": "TODO", "page_url": final_url}})
+        step_cap: dict[str, Any] = {
+            "provider": "none", "type": kind,
+            "sitekey": sitekey, "page_url": final_url,
+        }
+        if detected_captcha.get("callback"):
+            step_cap["callback"] = detected_captcha["callback"]
+        if detected_captcha.get("action"):
+            step_cap["action"] = detected_captcha["action"]
+        if detected_captcha.get("cdata"):
+            step_cap["cdata"] = detected_captcha["cdata"]
+        steps.append({"captcha": step_cap})
     submit = found.get("submit")
     if submit:
         sel = _selector_for(submit) or (f'text={submit.get("text")}' if submit.get("text") else None)
@@ -366,7 +422,14 @@ def _build_skeleton(url: str, final_url: str, summary: dict[str, Any]) -> dict[s
         "verify": {"url": "{{signup_url}}", "selector": "text=Sign out"},
     }
     if kind:
-        adapter["captcha"] = {"provider": "none", "type": kind, "sitekey": "TODO"}
+        top_cap: dict[str, Any] = {"provider": "none", "type": kind, "sitekey": sitekey}
+        if detected_captcha.get("callback"):
+            top_cap["callback"] = detected_captcha["callback"]
+        if detected_captcha.get("action"):
+            top_cap["action"] = detected_captcha["action"]
+        if detected_captcha.get("cdata"):
+            top_cap["cdata"] = detected_captcha["cdata"]
+        adapter["captcha"] = top_cap
     return adapter
 
 
@@ -386,7 +449,18 @@ def _report(summary: dict[str, Any], out: Path) -> str:
             lines.append(f"- **{name}**")
     else:
         lines.append("- none detected (absence of a script signature is not proof)")
+    cap = summary.get("captcha") or {}
+    if cap.get("sitekey") or cap.get("type"):
+        lines.append(f"- detected widget: type=`{cap.get('type')}` sitekey=`{cap.get('sitekey')}`"
+                     + (f" callback=`{cap['callback']}`" if cap.get("callback") else "")
+                     + (f" action=`{cap['action']}`" if cap.get("action") else ""))
     lines.append("")
+    if summary.get("auth_stacks"):
+        lines.append("## Auth stack")
+        for stack in summary["auth_stacks"]:
+            hint = " (template: `assets/adapters/supabase-email-password.yaml`)" if stack == "supabase_gotrue" else ""
+            lines.append(f"- **{stack}**{hint}")
+        lines.append("")
     lines.append("## Forms and controls")
     forms = summary.get("forms") or []
     if not forms:

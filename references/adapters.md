@@ -11,12 +11,13 @@ without touching the network.
 | `description` | no | Human note |
 | `mode` | no | `browser` (default) or `protocol` |
 | `stealth` | no | `true` prefers Camoufox when `--engine auto` |
-| `engine` | no | `auto`, `camoufox`, `patchright`, `playwright`, `invisible` (CLI wins) |
+| `engine` | no | `auto`, `camoufox`, `cloakbrowser`, `invisible`, `patchright`, `playwright` (CLI wins) |
 | `attempts` | no | Total attempts per account (default from config `limits.attempts`) |
 | `vars` | no | Adapter variables; may reference CLI vars |
 | `identity` | no | `profile` (fixed id), `seed`, `os`, `locale`, `timezone`, `languages` |
 | `proxy` | no | Per-adapter proxy override; normally use config/CLI |
 | `mail` | if OTP | Mail provider spec and code filters |
+| `sms` | if SMS | SMS provider spec (`herosms`, `5sim`, `smspool`, `custom_http`, `mock`) |
 | `captcha` | no | Default captcha spec, merged into each `captcha` step |
 | `steps` | yes | Ordered action list |
 | `verify` | no | Mapping or step list |
@@ -29,6 +30,7 @@ Runtime variables: `email`, `password`, `username`, `first_name`, `last_name`,
 `full_name`, `service`, `run_id`, `task`, `profile_id`, `proxy`.
 
 After an `otp` step: `otp`, `otp_link`, `otp_sender`, `otp_subject`.
+After `sms_buy` / `sms_code`: `phone`, `sms_order_id`, `sms_code`.
 Protocol mode also sets `last_status`, `last_json`, `last_text`,
 `last_headers`, `last_response`, and `cookies` after the flow.
 
@@ -47,7 +49,7 @@ Compact form: exactly one action key.
 - click: "#submit"
 ```
 
-Explicit form, needed for `optional`, per-step `timeout`, `retry` or `as`:
+Explicit form, needed for `optional`, per-step `timeout`, `retry`, `as`, `when` or `unless`:
 
 ```yaml
 - action: fill
@@ -56,8 +58,11 @@ Explicit form, needed for `optional`, per-step `timeout`, `retry` or `as`:
   optional: true
   timeout: 10
   retry: {times: 2, delay: 1}
+  when: {selector: "input[name*=name i]", visible: true}
 ```
 
+`when` / `unless` accept `{var, equals, not_equals, contains, exists}`,
+`{selector, visible}`, `{url_contains}`, `{status}`, or `{js}`.
 `optional: true` logs and continues when the step fails. Do not use it to hide
 the submit or the success assertion.
 
@@ -72,6 +77,7 @@ with humanized input and a persistent profile directory.
 | `goto` | `value`/`url`, `wait_until` | default `domcontentloaded` |
 | `wait_for` | `target`/`value`, `state`, `timeout` | state `visible` default |
 | `wait_url` | `value`/`url`, `timeout` | glob or regex accepted by Playwright |
+| `wait_any` | `ok`/`success`, `error`/`fail`, `timeout`, `poll` | waits for success or fails fast with error selector text |
 | `fill` | `target`, `value`, `human`, `delay` | clears first; `human` clicks and types |
 | `type` | `target`, `text`, `delay` | append-style typing |
 | `click` | `target`, `button`, `click_count` | auto-waits |
@@ -90,6 +96,8 @@ with humanized input and a persistent profile directory.
 | `solve_audio_captcha` | — | reCAPTCHA audio → STT → fill → verify |
 | `solve_slider` | — | hook required (gap detect + drag) |
 | `otp` | `target`, `timeout`, `code_regex`, `link_regex`, `sender_contains`, `subject_contains`, `follow_link` | fetches and optionally fills |
+| `sms_buy` | `provider`, `service`, `country`, `operator` | buys an SMS number and sets `{{phone}}`, `{{sms_order_id}}` |
+| `sms_code` | `target`, `timeout`, `interval`, `code_regex` | waits for SMS, sets `{{sms_code}}`, finishes order |
 | `captcha` | merged captcha spec, `click`, `timeout` | solves and injects |
 | `sleep` | `value`/`seconds` | seconds |
 | `eval` | `js`, `args`, `as` | result stored when `as` is set |
@@ -225,6 +233,8 @@ protocol:
 |---|---|
 | `request` | `method`, `url`, `headers`, `params`, `json`, `data`, `expect`, `allow_redirects`, `save`, `retries`, `timeout` |
 | `otp` | same filters as browser mode; no fill |
+| `sms_buy` / `sms_code` | buy number & wait for code (`{{phone}}`, `{{sms_code}}`) |
+| `captcha` | solve token (`{{captcha_token}}`); `manual` not supported |
 | `extract` | `from`, `path` or `regex`, `group`, `as`, `default`, `required` |
 | `assert` | `status`, `json_path`+`equals`/`exists`, `text_contains`, `var` |
 | `set`, `log`, `sleep`, `mail_arm`, `hook` | same as browser |

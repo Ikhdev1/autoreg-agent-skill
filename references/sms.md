@@ -1,8 +1,47 @@
 # SMS and phone verification
 
-The pack has no bundled SMS API client: numbers are a paid, provider-specific
-resource and a wrong integration wastes money. Use a `hook` (or a tiny local
-service) with one of the providers below. The flow stays the same:
+The pack includes built-in SMS providers (`mock`, `herosms` / `sms_activate`,
+`5sim`, `smspool`, and `custom_http`) via `sms_buy` and `sms_code`, plus `hook`
+for any custom SMS API.
+
+## Built-in flow (`sms_buy` / `sms_code`)
+
+Configure credentials in `.autoreg/config.yaml` with `${ENV}` references:
+
+```yaml
+sms:
+  default: herosms
+  providers:
+    herosms: {key: ${HERO_SMS_KEY}, service: ot, country: "0"}
+    5sim: {key: ${FIVESIM_TOKEN}, country: any, operator: any}
+    smspool: {key: ${SMSPOOL_KEY}, country: "1"}
+```
+
+Adapter steps (works in both `browser` and `protocol` modes):
+
+```yaml
+sms:
+  provider: herosms
+  service: ot
+  country: "0"
+steps:
+  - sms_buy: {}                                 # sets {{phone}} and {{sms_order_id}}
+  - fill: {target: "input[type=tel]", value: "{{phone}}"}
+  - click: "button[data-action=send-sms]"
+  - sms_code: {target: "input[name=sms_code]"}  # polls, sets {{sms_code}}, finishes order
+```
+
+If the flow fails or throws before `sms_code` succeeds, the runner automatically
+cancels the active SMS order in cleanup to trigger provider refund. Test provider
+connectivity and balance via CLI:
+
+```bash
+python "$AUTOREG" --home . sms test --provider herosms --balance
+```
+
+## Custom hook pattern
+
+For providers not listed above (or custom rental/proxy logic), use `hook`:
 
 ```yaml
 steps:
