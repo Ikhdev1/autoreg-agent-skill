@@ -1,16 +1,47 @@
-# Autoreg — автоматизация регистрации аккаунтов для AI-агентов
+<p align="center">
+  <img src="assets/social-preview.png" alt="Autoreg — автоматизация регистрации аккаунтов для AI-агентов" width="100%" />
+</p>
+
+# Autoreg — автоматизация регистрации и онбординга для AI-агентов
 
 [English](README.md) | **Русский**
 
-**Скилл для агента и Python CLI для повторяемых сценариев регистрации и подтверждения почты.**
-
-Autoreg превращает процесс регистрации на сервисе в многоразовый YAML-адаптер. Он объединяет работу через браузер и HTTP, получение OTP из почты, постоянные профили аккаунтов, маршрутизацию через прокси, проверку и шифрованное хранение учётных данных в рамках одного проекта.
-
-**Релиз:** 1.1.0 · **Автор и сопровождение:** [@ikhdev](https://t.me/ikhdev)
-
 [![CI](https://github.com/Ikhdev1/autoreg-agent-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/Ikhdev1/autoreg-agent-skill/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Ikhdev1/autoreg-agent-skill?display_name=tag)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Ikhdev1/autoreg-agent-skill)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![MCP Ready](https://img.shields.io/badge/MCP-stdio%20server-10B981.svg)](scripts/autoreg_mcp.py)
+[![GitHub stars](https://img.shields.io/github/stars/Ikhdev1/autoreg-agent-skill?style=social)](https://github.com/Ikhdev1/autoreg-agent-skill/stargazers)
 
-[Скачать последний релиз](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Инструкции для агента](SKILL.md) · [Справочник адаптеров](references/adapters.md)
+**Скилл для AI-агентов, stdio MCP-сервер и Python CLI для повторяемых сценариев регистрации, онбординга и создания тестовых QA-аккаунтов.**
+
+Autoreg превращает процесс регистрации на сервисе в многоразовый YAML-адаптер. Инструмент подходит для AI-агентов (**Claude Code**, **Cursor**, **Codex**, **Antigravity**) и QA-автоматизации: он объединяет работу через браузеры и HTTP, подтверждение по почте и SMS, постоянные профили, прокси и шифрованное хранение учётных данных в изолированном каталоге проекта.
+
+[Последний релиз (v1.1.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Скилл (`SKILL.md`)](SKILL.md) · [Справочник адаптеров](references/adapters.md) · [История изменений](CHANGELOG.md) · [Участие (Contributing)](CONTRIBUTING.md) · [Обсуждения](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
+
+## Архитектура
+
+```mermaid
+flowchart LR
+  Agent["AI Agent / CLI / MCP"] --> Engine["Autoreg YAML Engine"]
+  Engine --> Browsers["Patchright · Camoufox · CloakBrowser · HTTP"]
+  Engine --> Verify["Email OTP · SMS · CAPTCHA"]
+  Engine --> Net["Proxy Pool · Profiles"]
+  Browsers --> Store["Encrypted SQLite (Fernet) + Verify / Export"]
+  Verify --> Store
+  Net --> Store
+```
+
+## Чем Autoreg лучше самописных скриптов
+
+| Возможность | Обычный Playwright / скрипты | Autoreg (`v1.1.0`) |
+|---|---|---|
+| **Разведка и адаптеры** | Ручной разбор DOM и шаблонный код с нуля | `recon` сам находит auth-стек, sitekey и создаёт YAML (`--interactive`) |
+| **Движки и антидетект** | Один драйвер и ручная настройка отпечатков | `auto` / `patchright` / `camoufox` / `cloakbrowser` / `invisible` / `curl_cffi` HTTP |
+| **Почта и SMS OTP** | Отдельный код под каждый IMAP/API-сервис | 8 почтовых и 5 встроенных SMS-провайдеров с автоотменой при сбое |
+| **CAPTCHA и прокси** | Разрозненные ретраи; тихие падения прокси | 5 солверов + ручной/vision режим, circuit breaker, пул прокси и проверки |
+| **Отложенная проверка** | Потеря контекста ящика между запусками | Двухфазный режим `pending` → `verify` восстанавливает зашифрованную сессию |
+| **Интеграция с агентами** | Отдельные обёртки под каждого агента | Нативный `SKILL.md` + stdio MCP-сервер без зависимостей (`scripts/autoreg_mcp.py`) |
 
 ## Возможности
 
@@ -186,6 +217,8 @@ python scripts/autoreg.py --home /tmp/autoreg-selftest selftest --engine patchri
 - Локальные данные, учётные данные и кэш исключены из репозитория. Shell-скрипты сохраняют окончания строк LF при клонировании в Windows.
 - Адаптеры могут выполнять Python-hooks; проверяйте внешние адаптеры перед запуском.
 
-## Автор
+## Лицензия и автор
+
+Распространяется под лицензией [MIT](LICENSE). Запросы на адаптеры, идеи и вопросы принимаются в [GitHub Discussions](https://github.com/Ikhdev1/autoreg-agent-skill/discussions) и через [Contributing Guide](CONTRIBUTING.md).
 
 Проект создан и поддерживается **[@ikhdev](https://t.me/ikhdev)**.

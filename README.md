@@ -1,16 +1,47 @@
-# Autoreg — Account Registration Automation for AI Agents
+<p align="center">
+  <img src="assets/social-preview.png" alt="Autoreg — Account Registration Automation for AI Agents" width="100%" />
+</p>
+
+# Autoreg — Account Registration & Onboarding Automation for AI Agents
 
 **English** | [Русский](README.ru.md)
 
-**An agent skill and Python CLI for repeatable signup and email verification workflows.**
-
-Autoreg turns a service's registration flow into a reusable YAML adapter. It combines browser and HTTP execution, email OTP retrieval, persistent account profiles, proxy routing, verification, and encrypted credential storage in one project-oriented workflow.
-
-**Release:** 1.1.0 · **Maintainer:** [@ikhdev](https://t.me/ikhdev)
-
 [![CI](https://github.com/Ikhdev1/autoreg-agent-skill/actions/workflows/ci.yml/badge.svg)](https://github.com/Ikhdev1/autoreg-agent-skill/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Ikhdev1/autoreg-agent-skill?display_name=tag)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/Ikhdev1/autoreg-agent-skill)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![MCP Ready](https://img.shields.io/badge/MCP-stdio%20server-10B981.svg)](scripts/autoreg_mcp.py)
+[![GitHub stars](https://img.shields.io/github/stars/Ikhdev1/autoreg-agent-skill?style=social)](https://github.com/Ikhdev1/autoreg-agent-skill/stargazers)
 
-[Download the latest release](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Agent instructions](SKILL.md) · [Adapter reference](references/adapters.md)
+**An agent skill, stdio MCP server, and Python CLI for repeatable signup, onboarding, and QA test-account provisioning workflows.**
+
+Autoreg turns any service's registration and onboarding flow into a reusable YAML adapter. Designed for AI coding agents (**Claude Code**, **Cursor**, **Codex**, **Antigravity**) and QA automation teams, it combines multi-engine browser & HTTP execution, email/SMS OTP verification, persistent profiles, proxy routing, and encrypted credential storage in one workspace-isolated workflow.
+
+[Latest Release (v1.1.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Agent Skill (`SKILL.md`)](SKILL.md) · [Adapter Reference](references/adapters.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Agent["AI Agent / CLI / MCP"] --> Engine["Autoreg YAML Engine"]
+  Engine --> Browsers["Patchright · Camoufox · CloakBrowser · HTTP"]
+  Engine --> Verify["Email OTP · SMS · CAPTCHA"]
+  Engine --> Net["Proxy Pool · Profiles"]
+  Browsers --> Store["Encrypted SQLite (Fernet) + Verify / Export"]
+  Verify --> Store
+  Net --> Store
+```
+
+## Why Autoreg vs. Custom Scripts?
+
+| Capability | Plain Playwright / Scripts | Autoreg (`v1.1.0`) |
+|---|---|---|
+| **Recon & Authoring** | Manual DOM inspection & boilerplate code | `recon` auto-extracts auth stacks, sitekeys & starter YAML (`--interactive`) |
+| **Browser Engines & Stealth** | Single browser driver; manual fingerprint tuning | `auto` / `patchright` / `camoufox` / `cloakbrowser` / `invisible` / `curl_cffi` HTTP |
+| **Email & SMS Verification** | Custom IMAP/API glue per script | 8 email providers + 5 built-in SMS providers with auto-cancel on failure |
+| **CAPTCHA & Proxy Resilience** | Ad-hoc retries; silent proxy failures | 5 solver backends + manual/vision, circuit breaker, proxy pool & health probes |
+| **Deferred Verification** | Lost inbox context between script runs | Two-phase `pending` → `verify` restores encrypted mailbox & token baselines |
+| **AI Agent Integration** | Custom wrapper scripts for every agent | Native `SKILL.md` + zero-dependency stdio MCP server (`scripts/autoreg_mcp.py`) |
 
 ## Features
 
@@ -186,6 +217,8 @@ The included tests do not establish compatibility with every third-party service
 - The repository excludes local runtime state, credentials, and caches. Shell launchers retain LF line endings across Windows checkouts.
 - Adapters can execute Python hooks; review external adapters before running them.
 
-## Maintainer
+## License & Maintainer
+
+Released under the [MIT License](LICENSE). Contributions are welcome via [Contributing Guide](CONTRIBUTING.md) and [GitHub Discussions](https://github.com/Ikhdev1/autoreg-agent-skill/discussions).
 
 Created and maintained by **[@ikhdev](https://t.me/ikhdev)**.

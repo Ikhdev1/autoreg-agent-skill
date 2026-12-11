@@ -1,0 +1,36 @@
+name: Adapter Request
+description: Suggest a reusable YAML adapter template or auth-stack detector
+title: "[Adapter]: "
+labels: ["adapter", "enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Request a starter YAML adapter template for a common auth stack or service onboarding flow.
+  - type: input
+    id: target
+    attributes:
+      label: Target Auth Stack or Service
+      placeholder: "e.g. Keycloak self-hosted, Supabase Magic Link, Clerk Phone+Email"
+    validations:
+      required: true
+  - type: checkboxes
+    id: signals
+    attributes:
+      label: Verification & Protection Signals Observed
+      options:
+        - label: Email OTP / confirmation link
+        - label: SMS verification
+        - label: CAPTCHA (Turnstile / reCAPTCHA / hCaptcha / custom)
+        - label: Multi-step form / OAuth / Magic link
+  - type: textarea
+    id: recon_notes
+    attributes:
+      label: Recon Summary / Notes
+      description: Optional output summary from `autoreg recon <URL>` (remove any session tokens or personal data).
+  - type: checkboxes
+    id: testing
+    attributes:
+      label: Community Testing
+      options:
+        - label: I am willing to test a draft adapter PR and report results

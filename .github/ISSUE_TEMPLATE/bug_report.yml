@@ -1,0 +1,38 @@
+name: Bug Report
+description: Report a bug in Autoreg CLI, MCP server, or execution engine
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please run `autoreg doctor --json` (redacting any secrets) if possible.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Command, flags, and minimal adapter snippet (remove all API keys, passwords, and proxies).
+      placeholder: |
+        python scripts/autoreg.py --home . run .autoreg/adapters/example.yaml --engine patchright
+    validations:
+      required: true
+  - type: input
+    id: os_python
+    attributes:
+      label: OS, Python version, and Engine
+      placeholder: "e.g. Ubuntu 24.04 / Windows 11, Python 3.13, patchright / cloakbrowser / protocol"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: Doctor / Error Output
+      description: Paste relevant stderr or `doctor --json` output (redact secrets!).
+      render: text

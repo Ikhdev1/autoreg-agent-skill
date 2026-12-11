@@ -7,7 +7,37 @@ name = "autoreg-agent-skill"
 version = "1.1.0"
 description = "Account registration automation for AI agents: reusable YAML signup workflows, multi-engine browsers, HTTP mode, email/SMS OTP verification, and encrypted storage."
 readme = "README.md"
+license = "MIT"
 requires-python = ">=3.10"
+authors = [{ name = "Ikhdev1" }]
+keywords = [
+  "ai-agents",
+  "mcp",
+  "mcp-server",
+  "playwright",
+  "patchright",
+  "camoufox",
+  "cloakbrowser",
+  "automation",
+  "yaml",
+  "otp",
+  "qa",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet :: WWW/HTTP :: Browsers",
+  "Topic :: Software Development :: Testing",
+  "Topic :: Utilities",
+]
 dependencies = [
   "PyYAML>=6.0",
   "cryptography>=45",
@@ -32,6 +62,24 @@ all = [
 dev = [
   "pytest>=8.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Ikhdev1/autoreg-agent-skill"
+Repository = "https://github.com/Ikhdev1/autoreg-agent-skill"
+Issues = "https://github.com/Ikhdev1/autoreg-agent-skill/issues"
+Changelog = "https://github.com/Ikhdev1/autoreg-agent-skill/blob/main/CHANGELOG.md"
+
+[project.scripts]
+autoreg = "autoreg_pkg.cli:main"
+autoreg-mcp = "autoreg_mcp:main"
+
+[tool.setuptools]
+package-dir = {"" = "scripts"}
+py-modules = ["autoreg", "autoreg_mcp"]
+
+[tool.setuptools.packages.find]
+where = ["scripts"]
+include = ["autoreg_pkg*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
