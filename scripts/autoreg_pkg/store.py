@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     meta TEXT,
     artifact_dir TEXT,
     mail_session_enc BLOB,
+    session_state_enc BLOB,
+    totp_secret_enc BLOB,
     UNIQUE(service, email)
 );
 CREATE INDEX IF NOT EXISTS idx_accounts_service ON accounts(service);
@@ -78,6 +80,8 @@ class Account:
     artifact_dir: str | None
     password_enc: bytes | None
     proxy_enc: bytes | None = None
+    session_state_enc: bytes | None = None
+    totp_secret_enc: bytes | None = None
 
     def public(self) -> dict[str, Any]:
         return {
@@ -95,6 +99,8 @@ class Account:
             "artifact_dir": self.artifact_dir,
             "has_password": bool(self.password_enc),
             "has_proxy_credentials": bool(self.proxy_enc),
+            "has_session_state": bool(self.session_state_enc),
+            "has_totp": bool(self.totp_secret_enc),
         }
 
 
@@ -141,6 +147,10 @@ class Store:
             self.conn.execute("ALTER TABLE accounts ADD COLUMN proxy_enc BLOB")
         if "mail_session_enc" not in columns:
             self.conn.execute("ALTER TABLE accounts ADD COLUMN mail_session_enc BLOB")
+        if "session_state_enc" not in columns:
+            self.conn.execute("ALTER TABLE accounts ADD COLUMN session_state_enc BLOB")
+        if "totp_secret_enc" not in columns:
+            self.conn.execute("ALTER TABLE accounts ADD COLUMN totp_secret_enc BLOB")
         self.conn.commit()
         self.fernet = Fernet(_load_key(settings))
 
@@ -211,6 +221,8 @@ class Store:
             verified_at=row["verified_at"], meta=meta,
             artifact_dir=row["artifact_dir"], password_enc=row["password_enc"],
             proxy_enc=row["proxy_enc"] if "proxy_enc" in row.keys() else None,
+            session_state_enc=row["session_state_enc"] if "session_state_enc" in row.keys() else None,
+            totp_secret_enc=row["totp_secret_enc"] if "totp_secret_enc" in row.keys() else None,
         )
 
     def get_account(self, account_id: int) -> Account | None:
@@ -277,6 +289,88 @@ class Store:
             )
             if cur.rowcount == 0:
                 raise ConfigError(f"Account {account_id} not found")
+
+    # -- browser sessionState (cookies + localStorage + sessionStorage) ---
+    def set_session_state(self, account_id: int, state: dict[str, Any]) -> None:
+        payload = json.dumps(state, ensure_ascii=False).encode("utf-8")
+        encrypted = self.fernet.encrypt(payload)
+        with self._lock, self.conn:
+            cur = self.conn.execute(
+                "UPDATE accounts SET session_state_enc=?, updated_at=? WHERE id=?",
+                (encrypted, now_iso(), account_id),
+            )
+            if cur.rowcount == 0:
+                raise ConfigError(f"Account {account_id} not found")
+
+    def get_session_state(self, account_id: int) -> dict[str, Any] | None:
+        row = self.conn.execute(
+            "SELECT session_state_enc FROM accounts WHERE id=?", (account_id,)
+        ).fetchone()
+        if not row or not row["session_state_enc"]:
+            return None
+        try:
+            raw = self.fernet.decrypt(bytes(row["session_state_enc"]))
+            data = json.loads(raw.decode("utf-8"))
+            return data if isinstance(data, dict) else None
+        except (InvalidToken, ValueError, TypeError, UnicodeDecodeError) as exc:
+            raise ConfigError("Cannot decrypt stored browser session state") from exc
+
+    # -- TOTP / 2FA secret ------------------------------------------------
+    def set_totp_secret(self, account_id: int, secret_or_uri: str) -> None:
+        encrypted = self.encrypt(str(secret_or_uri).strip())
+        with self._lock, self.conn:
+            cur = self.conn.execute(
+                "UPDATE accounts SET totp_secret_enc=?, updated_at=? WHERE id=?",
+                (encrypted, now_iso(), account_id),
+            )
+            if cur.rowcount == 0:
+                raise ConfigError(f"Account {account_id} not found")
+
+    def get_totp_secret(self, account_id: int) -> str | None:
+        row = self.conn.execute(
+            "SELECT totp_secret_enc FROM accounts WHERE id=?", (account_id,)
+        ).fetchone()
+        return self.decrypt(row["totp_secret_enc"]) if row and row["totp_secret_enc"] else None
+
+    def rotate_key(self, new_key: bytes | None = None) -> dict[str, Any]:
+        """Re-encrypt all account secrets with a fresh Fernet key atomically."""
+        if os.getenv("AUTOREG_FERNET_KEY"):
+            raise ConfigError("Unset AUTOREG_FERNET_KEY before rotating the key file")
+        target_key = (new_key or Fernet.generate_key()).strip()
+        new_fernet = Fernet(target_key)
+        blob_cols = ("password_enc", "proxy_enc", "mail_session_enc", "session_state_enc", "totp_secret_enc")
+        rotated_rows = 0
+        with self._lock, self.conn:
+            rows = self.conn.execute(f"SELECT id, {', '.join(blob_cols)} FROM accounts").fetchall()
+            for row in rows:
+                updates: dict[str, bytes] = {}
+                for col in blob_cols:
+                    val = row[col]
+                    if val is None:
+                        continue
+                    try:
+                        plain = self.fernet.decrypt(bytes(val))
+                    except InvalidToken as exc:
+                        raise ConfigError(f"Cannot decrypt {col} for account {row['id']} during rotation") from exc
+                    updates[col] = new_fernet.encrypt(plain)
+                if updates:
+                    assigns = ", ".join(f"{c}=?" for c in updates)
+                    self.conn.execute(
+                        f"UPDATE accounts SET {assigns}, updated_at=? WHERE id=?",
+                        (*updates.values(), now_iso(), row["id"]),
+                    )
+                    rotated_rows += 1
+        key_path = self.settings.paths.key
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = key_path.with_suffix(".tmp")
+        tmp.write_bytes(target_key + b"\n")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(key_path)
+        self.fernet = new_fernet
+        return {"rotated_accounts": rotated_rows, "key_path": str(key_path)}
 
     def mark_status(self, account_id: int, status: str, *,
                     verified: bool = False, error: str | None = None) -> None:
@@ -422,6 +516,13 @@ class Store:
             with open(p, "w", encoding="utf-8", newline="") as fh:
                 for row in rows:
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        elif p.suffix.lower() == ".txt":
+            with open(p, "w", encoding="utf-8", newline="") as fh:
+                for row in rows:
+                    if include_secrets:
+                        fh.write(f"{row.get('email', '')}----{row.get('password', '')}\n")
+                    else:
+                        fh.write(f"{row.get('email', '')}----{row.get('status', '')}\n")
         elif p.suffix.lower() == ".csv":
             fields = ["id", "service", "email", "status", "profile_id", "proxy",
                       "engine", "created_at", "updated_at", "verified_at"]

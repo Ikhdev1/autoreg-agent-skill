@@ -47,6 +47,7 @@ class RunSummary:
     errors: list[str] = field(default_factory=list)
     started_at: str = field(default_factory=now_iso)
     finished_at: str | None = None
+    report_path: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -56,7 +57,7 @@ class RunSummary:
             "pending": self.pending,
             "accounts": self.accounts, "errors": self.errors,
             "results": self.results, "started_at": self.started_at,
-            "finished_at": self.finished_at,
+            "finished_at": self.finished_at, "report_html": self.report_path,
         }
 
 
@@ -88,7 +89,9 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
               var_overrides: dict[str, Any] | None = None,
               email: str | None = None, password: str | None = None,
               stop_on_error: bool = False,
-              max_consecutive_failures: int | None = None) -> RunSummary:
+              max_consecutive_failures: int | None = None,
+              trace: str | None = None,
+              html_report: bool = True) -> RunSummary:
     adapter = load_adapter(adapter_path)
     settings.paths.ensure()
     if count < 1:
@@ -141,7 +144,7 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
         return _run_one(settings, adapter, index=index, task=task, run_id=run_id,
                         pool=pool, engine=chosen_engine, headed=headed,
                         no_verify=no_verify, var_overrides=var_overrides or {},
-                        email=email, password=password, stop=stop)
+                        email=email, password=password, stop=stop, trace=trace)
 
     futures = []
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
@@ -197,6 +200,16 @@ def run_batch(settings: Settings, adapter_path: str | Path, *,
                         summary.errors.append(msg)
                         print(f"[stop] {msg}", file=sys.stderr)
     summary.finished_at = now_iso()
+    if html_report:
+        try:
+            from .report import generate_html_report
+            rp = generate_html_report(
+                summary.as_dict(),
+                out_path=settings.paths.artifacts / run_id / "report.html",
+            )
+            summary.report_path = str(rp)
+        except Exception:
+            pass
     return summary
 
 
@@ -204,7 +217,7 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
              run_id: str, pool: ProxyPool, engine: str, headed: bool,
              no_verify: bool, var_overrides: dict[str, Any],
              email: str | None, password: str | None,
-             stop: threading.Event) -> dict[str, Any]:
+             stop: threading.Event, trace: str | None = None) -> dict[str, Any]:
     started_at = now_iso()
     artifact_root = settings.paths.artifacts / run_id / task
     artifact_root.mkdir(parents=True, exist_ok=True)
@@ -339,6 +352,7 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
                 skip_verify=no_verify or defer_verify,
                 log_prefix=f"[{task} a{attempt}] ", vars=dict(runtime_vars),
                 mail_ids=set(carried_ids), mail_armed=carried_armed,
+                trace_mode=str(trace or adapter.get("tracing") or "off"),
             )
             try:
                 flow_result = run_flow(ctx)
@@ -373,13 +387,25 @@ def _run_one(settings: Settings, adapter: Adapter, *, index: int, task: str,
                     },
                     artifact_dir=str(artifacts),
                 )
+                if ctx.session_state:
+                    try:
+                        store.set_session_state(account_id, ctx.session_state)
+                    except Exception:
+                        pass
+                if ctx.totp_secret:
+                    try:
+                        store.set_totp_secret(account_id, ctx.totp_secret)
+                    except Exception:
+                        pass
                 store.record_run(run_id=run_id, service=adapter.name, email=email or "",
                                  status="success", started_at=started_at,
                                  finished_at=now_iso(), artifact_dir=str(artifacts),
                                  meta={"attempt": attempt, "account_id": account_id,
-                                       "verified": flow_result.verified})
+                                       "verified": flow_result.verified,
+                                       "self_heals": ctx.self_heals})
                 result.update({"ok": True, "status": status, "account_id": account_id,
-                               "verify_error": flow_result.verify_error})
+                               "verify_error": flow_result.verify_error,
+                               "self_heals": ctx.self_heals})
                 return result
             except Exception as exc:
                 kind = classify_error(exc)
@@ -433,6 +459,7 @@ def _safe_vars(values: dict[str, Any]) -> dict[str, Any]:
     """Variables needed to re-render verify steps, without credentials."""
     blocked = {"password", "email", "otp", "otp_link", "otp_sender", "otp_subject",
                "captcha_token", "sms_code", "sms_order_id", "phone",
+               "totp", "totp_secret", "session_saved",
                "cookies", "proxy", "run_id", "task"}
     out: dict[str, Any] = {}
     for key, value in values.items():

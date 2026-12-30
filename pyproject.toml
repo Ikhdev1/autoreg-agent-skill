@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "autoreg-agent-skill"
-version = "1.2.0"
+version = "2.0.0"
 description = "Account registration automation for AI agents: reusable YAML signup workflows, multi-engine browsers (Patchright, Camoucat/Camoufox, CloakBrowser, CDP), HTTP mode, email/SMS OTP verification, and encrypted storage."
 readme = "README.md"
 license = "MIT"
@@ -69,6 +69,8 @@ all = [
 ]
 dev = [
   "pytest>=9.0",
+  "pydantic>=2.14.4",
+  "jsonschema>=4.26.0",
 ]
 
 [project.urls]

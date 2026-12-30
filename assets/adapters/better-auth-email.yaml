@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Ikhdev1/autoreg-agent-skill/main/schemas/adapter.schema.json
+name: better-auth-email
+mode: protocol
+
+protocol:
+  impersonate: chrome
+  headers:
+    Origin: "{{base_url}}"
+
+vars:
+  base_url: "https://app.example"
+  signup_url: "{{base_url}}/api/auth/sign-up/email"
+
+captcha:
+  provider: none
+  type: turnstile
+
+steps:
+  - captcha: {}
+  - request:
+      method: POST
+      url: "{{signup_url}}"
+      json:
+        email: "{{email}}"
+        password: "{{password}}"
+        name: "{{full_name}}"
+      headers:
+        x-captcha-response: "{{captcha_token}}"
+      expect: [200, 201]
+      save: signup_res
+  - assert: {var: last_status, equals: 200}

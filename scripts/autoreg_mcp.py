@@ -101,6 +101,7 @@ TOOLS: list[dict[str, Any]] = [
                 "no_verify": {"type": "boolean", "default": False},
                 "vars": {"type": "object"},
                 "max_failures": {"type": "integer"},
+                "trace": {"type": "string", "enum": ["off", "on", "retain-on-failure"]},
             },
             "required": ["adapter"],
         },
@@ -135,6 +136,39 @@ TOOLS: list[dict[str, Any]] = [
                 "status": {"type": "string"},
                 "account_id": {"type": "integer"},
                 "limit": {"type": "integer", "default": 50},
+            },
+        },
+    },
+    {
+        "name": "autoreg_schema",
+        "description": "Return the canonical Draft 2020-12 JSON Schema for Autoreg YAML adapters.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "autoreg_report",
+        "description": "Generate a standalone dark-mode HTML batch report for a run_id and return summary metrics.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "run_id": {"type": "string"},
+                "home": {"type": "string"},
+                "out": {"type": "string"},
+            },
+            "required": ["run_id"],
+        },
+    },
+    {
+        "name": "autoreg_proxy_check",
+        "description": "Probe proxy exit IP/geo (HTTPS-first) and optional JA4/JA3N/Akamai HTTP/2 TLS fingerprint.",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "proxy": {"type": "string", "description": "Optional proxy URL (direct if omitted)"},
+                "tls_fingerprint": {"type": "boolean", "default": False},
+                "impersonate": {"type": "string", "default": "chrome"},
             },
         },
     },
@@ -219,6 +253,7 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
                 no_verify=bool(args.get("no_verify", False)),
                 var_overrides=dict(args.get("vars") or {}),
                 max_consecutive_failures=args.get("max_failures"),
+                trace=args.get("trace"),
             )
         return summary.as_dict()
 
@@ -274,6 +309,36 @@ def _call_tool(name: str, args: dict[str, Any]) -> Any:
             raise ConfigError(f"Unknown accounts action {action!r}")
         finally:
             store.close()
+
+    if name == "autoreg_schema":
+        from autoreg_pkg.schema import build_adapter_schema
+        return build_adapter_schema()
+
+    if name == "autoreg_report":
+        from autoreg_pkg.report import generate_html_report
+        settings = load_settings(home_arg)
+        settings.paths.ensure()
+        store = Store(settings)
+        try:
+            run_id = str(args["run_id"])
+            rows = store.list_runs(run_id=run_id, limit=500)
+            if not rows:
+                raise ConfigError(f"No runs found for run_id={run_id!r}")
+            service = rows[0].get("service") or "unknown"
+            out_path = Path(args["out"]) if args.get("out") else (settings.paths.artifacts / run_id / "report.html")
+            rp = generate_html_report({"run_id": run_id, "service": service, "total": len(rows)},
+                                      out_path=out_path, runs=rows)
+            return {"run_id": run_id, "service": service, "runs": len(rows), "report_html": str(rp)}
+        finally:
+            store.close()
+
+    if name == "autoreg_proxy_check":
+        from autoreg_pkg.proxy import probe, tls_fingerprint
+        proxy = parse_proxy(args.get("proxy")) if args.get("proxy") else None
+        out: dict[str, Any] = {"geo": probe(proxy)}
+        if args.get("tls_fingerprint"):
+            out["tls"] = tls_fingerprint(proxy, impersonate=str(args.get("impersonate") or "chrome"))
+        return out
 
     raise ConfigError(f"Unknown tool {name!r}")
 

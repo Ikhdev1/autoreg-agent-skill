@@ -13,7 +13,7 @@ from typing import Any
 
 from . import captcha as captcha_mod
 from .flow import (FlowContext, FlowResult, _cleanup_sms, _do_sms_buy,
-                   _do_sms_code, _mail_opt, _retry, _run_step)
+                   _do_sms_code, _do_totp, _mail_opt, _retry, _run_step)
 from .util import ConfigError, FlowError, friendly_exc, redact
 
 
@@ -122,6 +122,8 @@ def execute_protocol_step(ctx: FlowContext, action: str, params: dict[str, Any])
         return _do_sms_buy(ctx, params)
     if action == "sms_code":
         return _do_sms_code(ctx, params)
+    if action == "totp":
+        return _do_totp(ctx, params)
     if action == "assert":
         return _assert(ctx, params)
     if action == "extract":

@@ -28,7 +28,7 @@ from .util import (ConfigError, FlowError, deep_get, friendly_exc, load_yaml,
 BROWSER_ACTIONS = {
     "goto", "wait_for", "wait_url", "wait_any", "fill", "type", "click", "press",
     "check", "uncheck", "select", "browser_fetch", "otp", "captcha",
-    "sms_buy", "sms_code",
+    "sms_buy", "sms_code", "totp", "save_session", "restore_session", "passkey_setup",
     "sleep", "eval", "extract", "assert", "screenshot", "log", "set",
     "mail_arm", "hook",
     "mouse_move", "mouse_click", "mouse_drag", "press_hold",
@@ -37,7 +37,7 @@ BROWSER_ACTIONS = {
     "click_by_vision",
 }
 PROTOCOL_ACTIONS = {
-    "request", "otp", "captcha", "sms_buy", "sms_code",
+    "request", "otp", "captcha", "sms_buy", "sms_code", "totp",
     "assert", "extract", "set", "log", "sleep",
     "mail_arm", "hook",
 }
@@ -289,6 +289,10 @@ class FlowContext:
     sms_provider: Any = None
     sms_order: Any = None
     sms_completed: bool = False
+    totp_secret: str | None = None
+    session_state: dict[str, Any] | None = None
+    self_heals: int = 0
+    trace_mode: str = "off"
     _hooks: dict[str, Callable[..., Any]] | None = None
     log_lines: list[str] = field(default_factory=list)
 
@@ -465,6 +469,14 @@ def run_browser_flow(ctx: FlowContext) -> FlowResult:
     try:
         with session:
             ctx.page = session.page
+            trace_mode = str(ctx.trace_mode or ctx.adapter.get("tracing") or "off").lower()
+            tracing_started = False
+            if trace_mode in {"on", "retain-on-failure"} and hasattr(session.context, "tracing"):
+                try:
+                    session.context.tracing.start(screenshots=True, snapshots=True, sources=False)
+                    tracing_started = True
+                except Exception as exc:
+                    ctx.log(f"tracing start skipped: {friendly_exc(exc)}")
             _arm_if_needed(ctx)
             steps = ctx.adapter.steps
             try:
@@ -487,7 +499,7 @@ def run_browser_flow(ctx: FlowContext) -> FlowResult:
                     started = time.time()
                     try:
                         _run_step(
-                            lambda: execute_browser_step(ctx, step["action"], params),
+                            lambda _a=step["action"], _p=params, _i=index: _run_browser_step_with_heal(ctx, _i, _a, _p),
                             retries=retries,
                             delay=delay,
                             ctx=ctx, label=step["action"],
@@ -506,11 +518,25 @@ def run_browser_flow(ctx: FlowContext) -> FlowResult:
                     else:
                         ctx.log(f"verify: FAILED: {verify_error}")
                 final_url = ctx.page.url
+                if tracing_started:
+                    try:
+                        if trace_mode == "on":
+                            session.context.tracing.stop(path=str(ctx.artifact("trace.zip")))
+                        else:
+                            session.context.tracing.stop()
+                    except Exception:
+                        pass
             except Exception as exc:
+                if tracing_started:
+                    try:
+                        session.context.tracing.stop(path=str(ctx.artifact("trace.zip")))
+                    except Exception:
+                        pass
                 _capture_failure(ctx, session, exc)
                 raise
         return FlowResult(ok=True, verified=verified, verify_error=verify_error,
-                          meta={"engine": session.engine, "url": final_url})
+                          meta={"engine": session.engine, "url": final_url,
+                                "self_heals": ctx.self_heals})
     finally:
         _cleanup_sms(ctx)
         ctx.session = None
@@ -565,6 +591,128 @@ def _capture_failure(ctx: FlowContext, session: BrowserSession, exc: Exception) 
                                                 encoding="utf-8")
     except Exception:
         pass
+
+
+_HEALABLE_ACTIONS = {"click", "fill", "type", "wait_for", "press", "check", "uncheck", "select"}
+
+
+def _run_browser_step_with_heal(ctx: FlowContext, step_index: int, action: str, params: dict[str, Any]) -> Any:
+    try:
+        return execute_browser_step(ctx, action, params)
+    except ConfigError:
+        raise
+    except Exception as orig_exc:
+        if action not in _HEALABLE_ACTIONS:
+            raise
+        from .selfheal import cache_for, candidate_specs, self_heal_enabled
+        if not self_heal_enabled(ctx, params):
+            raise
+        try:
+            orig_target = _target(params)
+        except ConfigError:
+            raise orig_exc
+        candidates = candidate_specs(
+            ctx, step_index=step_index, action=action, target=orig_target, params=params,
+        )
+        if not candidates:
+            raise
+        cache = cache_for(ctx)
+        ck = cache.key(ctx.adapter.name, step_index, action, orig_target)
+        for method, spec in candidates:
+            healed_params = dict(params)
+            healed_params["target"] = spec
+            healed_params["timeout"] = min(float(params.get("timeout") or 5.0), 5.0)
+            try:
+                res = execute_browser_step(ctx, action, healed_params)
+                ctx.self_heals += 1
+                if method != "cache":
+                    cache.put(ck, spec, method=method)
+                ctx.log(f"  [self-heal] {action} recovered via {method}: {spec}")
+                return res
+            except Exception:
+                continue
+        raise orig_exc
+
+
+def _do_totp(ctx: FlowContext, params: dict[str, Any]) -> str:
+    from .totp import generate_totp
+    secret = params.get("secret") or params.get("uri") or params.get("value") or ctx.totp_secret
+    if not secret:
+        raise ConfigError("totp step requires secret/uri (or stored account totp secret)")
+    ctx.totp_secret = str(secret).strip()
+    digits = int(params["digits"]) if params.get("digits") is not None else None
+    period = int(params["period"]) if params.get("period") is not None else None
+    code = generate_totp(ctx.totp_secret, digits=digits, period=period, algorithm=params.get("algorithm"))
+    var_name = str(params.get("as") or "totp")
+    ctx.set_var(var_name, code)
+    # Never log the raw TOTP code.
+    ctx.log(f"totp: code generated (len={len(code)})")
+    target = params.get("target") or params.get("selector")
+    if target and ctx.page is not None:
+        resolve_locator(ctx.page, target).fill(code, timeout=_timeout_ms(params, ctx))
+    return code
+
+
+def _do_save_session(ctx: FlowContext, params: dict[str, Any]) -> dict[str, Any]:
+    state: dict[str, Any] = {"cookies": [], "origins": [], "session_storage": {}}
+    if ctx.session is not None and hasattr(ctx.session.context, "storage_state"):
+        try:
+            raw = ctx.session.context.storage_state()
+            if isinstance(raw, dict):
+                state["cookies"] = raw.get("cookies") or []
+                state["origins"] = raw.get("origins") or []
+        except Exception as exc:
+            ctx.log(f"save_session storage_state warning: {friendly_exc(exc)}")
+    try:
+        origin = ctx.page.evaluate("() => location.origin")
+        ss = ctx.page.evaluate("() => Object.assign({}, window.sessionStorage)")
+        if isinstance(origin, str) and origin.startswith(("http://", "https://")) and isinstance(ss, dict):
+            state["session_storage"][origin] = ss
+    except Exception:
+        pass
+    ctx.session_state = state
+    ctx.set_var("session_saved", True)
+    ctx.log(f"save_session: captured {len(state['cookies'])} cookie(s), {len(state['session_storage'])} origin(s)")
+    return state
+
+
+def _do_restore_session(ctx: FlowContext, params: dict[str, Any]) -> bool:
+    state = ctx.session_state
+    if not state:
+        ctx.log("restore_session: no stored session state")
+        return False
+    cookies = state.get("cookies") or []
+    if cookies and ctx.session is not None and hasattr(ctx.session.context, "add_cookies"):
+        ctx.session.context.add_cookies(cookies)
+    ss_map = state.get("session_storage") or {}
+    if ss_map and ctx.page is not None:
+        try:
+            origin = ctx.page.evaluate("() => location.origin")
+            data = ss_map.get(origin)
+            if isinstance(data, dict) and data:
+                ctx.page.evaluate(
+                    "(entries) => { for (const [k, v] of Object.entries(entries)) window.sessionStorage.setItem(k, v); }",
+                    data,
+                )
+        except Exception:
+            pass
+    ctx.log(f"restore_session: restored {len(cookies)} cookie(s)")
+    return True
+
+
+def _do_passkey_setup(ctx: FlowContext, params: dict[str, Any]) -> dict[str, Any]:
+    from .totp import setup_virtual_passkey
+    res = setup_virtual_passkey(
+        ctx.page,
+        protocol=str(params.get("protocol") or "ctap2"),
+        transport=str(params.get("transport") or "internal"),
+        resident_key=bool(params.get("resident_key", True)),
+        user_verified=bool(params.get("user_verified", True)),
+    )
+    if res.get("authenticatorId"):
+        ctx.set_var("passkey_authenticator_id", res["authenticatorId"])
+    ctx.log("passkey_setup: virtual WebAuthn authenticator ready")
+    return res
 
 
 def execute_browser_step(ctx: FlowContext, action: str, params: dict[str, Any]) -> Any:
@@ -683,6 +831,18 @@ def execute_browser_step(ctx: FlowContext, action: str, params: dict[str, Any]) 
 
     if action == "captcha":
         return _do_captcha(ctx, params)
+
+    if action == "totp":
+        return _do_totp(ctx, params)
+
+    if action == "save_session":
+        return _do_save_session(ctx, params)
+
+    if action == "restore_session":
+        return _do_restore_session(ctx, params)
+
+    if action == "passkey_setup":
+        return _do_passkey_setup(ctx, params)
 
     if action == "sleep":
         seconds = float(params.get("value", params.get("seconds", 1)))

@@ -14,7 +14,7 @@ license: MIT
 compatibility: Python 3.10+ (3.11+ for camoucat/invisible-playwright); Patchright, Playwright, Camoucat/Camoufox, CloakBrowser, CDP, or curl_cffi HTTP; zero-dep stdio MCP server.
 metadata:
   author: Ikhdev1
-  version: "1.2.0"
+  version: "2.0.0"
   repository: https://github.com/Ikhdev1/autoreg-agent-skill
 ---
 

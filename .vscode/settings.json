@@ -1,0 +1,8 @@
+{
+  "yaml.schemas": {
+    "./schemas/adapter.schema.json": [
+      "assets/adapters/*.yaml",
+      ".autoreg/adapters/*.yaml"
+    ]
+  }
+}

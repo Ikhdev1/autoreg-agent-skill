@@ -129,6 +129,8 @@ def verify_account(settings: Settings, adapter: Adapter, account: Account, *,
             # A pending account is waiting for a confirmation that may already
             # have arrived: taking a new baseline here would exclude it.
             mail_auto_arm=bool(stored is None and account.status != "pending"),
+            totp_secret=store.get_totp_secret(account.id),
+            session_state=store.get_session_state(account.id),
         )
 
         if adapter.mode == "protocol":
@@ -155,6 +157,16 @@ def verify_account(settings: Settings, adapter: Adapter, account: Account, *,
                     save_profile(settings, profile)
 
         session_error: str | None = None
+        if ctx.session_state:
+            try:
+                store.set_session_state(account.id, ctx.session_state)
+            except Exception:
+                pass
+        if ctx.totp_secret:
+            try:
+                store.set_totp_secret(account.id, ctx.totp_secret)
+            except Exception:
+                pass
         if mail_provider is not None and mailbox is not None:
             try:
                 store.set_mail_session(account.id, MailSession.snapshot(

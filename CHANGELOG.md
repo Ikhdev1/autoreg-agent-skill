@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-31
+
+### Added
+- **Zero-LLM ARIA Self-Healing Selector Engine (`scripts/autoreg_pkg/selfheal.py`):** on selector failure, replays cached healed locators from `<home>/selector_cache.json` or deterministically scores live Playwright YAML ARIA snapshots (`role`/`name` + hint affinity), with opt-in LLM fallback (`self_heal: {llm: true}`).
+- **2FA / TOTP & Virtual Passkeys (`scripts/autoreg_pkg/totp.py`):** native `totp` step (uses `pyotp` with pure-stdlib RFC 6238 HMAC-SHA1/256/512 fallback, `otpauth://` parsing, strict log redaction), `accounts totp <id>` live code + expiry CLI, and Chromium CDP `passkey_setup` (`WebAuthn.addVirtualAuthenticator`).
+- **Encrypted Browser Session Persistence (`save_session` / `restore_session`):** stores Playwright `storage_state()` + `window.sessionStorage` encrypted in SQLite (`session_state_enc`), plus `totp_secret_enc` and atomic **`autoreg key rotate`**.
+- **Standalone Dark-Mode HTML Reports (`scripts/autoreg_pkg/report.py`) & Playwright Tracing:** auto-emits XSS-escaped, secret-redacted `report.html` per batch (`autoreg report <run_id>`) and supports `--trace off|on|retain-on-failure` (`trace.zip`).
+- **Canonical JSON Schema Draft 2020-12 (`scripts/autoreg_pkg/schema.py` + `schemas/adapter.schema.json` + `.vscode/settings.json`):** `autoreg schema` CLI + VS Code/Cursor autocomplete and `# yaml-language-server: $schema=...` headers in recon skeletons.
+- **Next-Gen Email & Proxy TLS Diagnostics:** built-in **`agentmail`** (`api.agentmail.to/v0`) and **`mailcx`** (`api.mail.cx/v1` with HTTP 204 handling), `.txt` (`email----password`) account export, and **`autoreg proxy fpcheck`** (JA4 / JA3N / Akamai HTTP/2 probe via `tls.peet.ws` / `tls.browserleaks.com`).
+- **One-Command Multi-Agent Installer (`autoreg skill install --target agents|claude|cursor|codex|all`)** and **10-tool MCP server** (`+autoreg_schema`, `+autoreg_report`, `+autoreg_proxy_check`).
+- **Benchmarks, Demo & Templates:** animated terminal demo (`assets/demo.gif`), reproducible benchmark suite (`evals/bench_core.py`, `evals/README.md`: 10/10 multilingual OTP, 4/4 ARIA self-heal, 11/11 adapters, 3/3 RFC 6238 TOTP, 6,416 Fernet ops/s), and 2 new templates (`totp-2fa-signup.yaml`, `better-auth-email.yaml`).
+- **Expanded test baseline:** **84 unit tests** (`test_core.py`) + **14 E2E tests** (`test_e2e.py`).
+
 ## [1.2.0] - 2026-12-31
 
 ### Added

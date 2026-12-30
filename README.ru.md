@@ -17,37 +17,44 @@
 
 Autoreg превращает процесс регистрации на сервисе в многоразовый YAML-адаптер. Инструмент подходит для AI-агентов (**Claude Code**, **Cursor**, **Codex**, **Antigravity**) и QA-автоматизации: он объединяет работу через браузеры и HTTP, подтверждение по почте и SMS, постоянные профили, прокси и шифрованное хранение учётных данных в изолированном каталоге проекта.
 
-[Последний релиз (v1.2.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Скилл (`SKILL.md`)](SKILL.md) · [Справочник адаптеров](references/adapters.md) · [История изменений](CHANGELOG.md) · [Участие (Contributing)](CONTRIBUTING.md) · [Обсуждения](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
+[Последний релиз (v2.0.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Скилл (`SKILL.md`)](SKILL.md) · [JSON Schema](schemas/adapter.schema.json) · [Бенчмарки](evals/README.md) · [История изменений](CHANGELOG.md) · [Обсуждения](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
+
+<p align="center">
+  <img src="assets/demo.gif" alt="Демо Autoreg v2.0.0 в терминале" width="90%" />
+</p>
 
 ## Архитектура
 
 ```mermaid
 flowchart LR
-  Agent["AI Agent / CLI / MCP"] --> Engine["Autoreg YAML Engine"]
+  Agent["AI Agent / CLI / MCP (10 tools)"] --> Engine["Autoreg v2 YAML Engine + Self-Heal ARIA"]
   Engine --> Browsers["Patchright · Camoucat · CloakBrowser · CDP · HTTP"]
-  Engine --> Verify["Email OTP · SMS · CAPTCHA"]
-  Engine --> Net["Proxy Pool · Profiles"]
-  Browsers --> Store["Encrypted SQLite (Fernet) + Verify / Export"]
+  Engine --> Verify["Email OTP (11) · SMS (9) · CAPTCHA (6) · TOTP · Passkey"]
+  Engine --> Net["Proxy Pool · socks5h · JA4 fpcheck"]
+  Browsers --> Store["Encrypted SQLite (Fernet + Key Rotate) + HTML Report / Trace"]
   Verify --> Store
   Net --> Store
 ```
 
-## Чем Autoreg лучше самописных скриптов
+## Чем Autoreg v2.0 лучше самописных скриптов и аналогов
 
-| Возможность | Обычный Playwright / скрипты | Autoreg (`v1.2.0`) |
+| Возможность | Обычный Playwright / скрипты | Autoreg (`v2.0.0`) |
 |---|---|---|
-| **Разведка и адаптеры** | Ручной разбор DOM и шаблонный код с нуля | `recon` сам находит auth-стек, sitekey, ARIA-снапшот и создаёт YAML (`--interactive`) |
-| **Движки и антидетект** | Один драйвер и ручная настройка отпечатков | `auto` / `patchright` / `camoucat` (`camoufox`) / `cloakbrowser` / `invisible` / `cdp` / `curl_cffi` HTTP |
-| **Почта и SMS OTP** | Отдельный код под каждый IMAP/API-сервис | 9 почтовых (вкл. `mailpit`) и 9 встроенных SMS-провайдеров с автоотменой и `max_price` |
-| **CAPTCHA и прокси** | Разрозненные ретраи; HTTP-утечки IP прокси | 6 солверов (`+createtask`) + ручной/vision, circuit breaker, HTTPS-first пробы и `socks5h://` |
-| **Отложенная проверка** | Потеря контекста ящика между запусками | Двухфазный режим `pending` → `verify` восстанавливает зашифрованную сессию |
-| **Интеграция с агентами** | Отдельные обёртки под каждого агента | `SKILL.md` (`agentskills.io`) + zero-dep stdio MCP (`2026-07-28`) + `server.json` |
+| **Разведка и схема** | Ручной разбор DOM; нет валидации YAML | `recon` (auth-стек, sitekey, ARIA-снапшот) + **Draft 2020-12 JSON Schema** (`autoreg schema` + автодополнение VS Code/Cursor) |
+| **Устойчивость селекторов** | Ломается при любом редизайне | **Zero-LLM ARIA self-healing** + кэш `selector_cache.json` (опциональный LLM fallback) |
+| **Движки и антидетект** | Один драйвер | `auto` / `patchright` / `camoucat` (`camoufox`) / `cloakbrowser` / `invisible` / `cdp` / `curl_cffi` HTTP |
+| **Почта, SMS и 2FA/Passkeys** | Разрозненный код без MFA | **11 почтовых** (вкл. `agentmail`, `mailcx`, `mailpit`), **9 SMS-провайдеров**, **`totp`** (RFC 6238), CDP **virtual Passkeys** |
+| **Сессии и шифрование** | Потеря `sessionStorage`; файлы без защиты | **`save_session`/`restore_session`** (`storageState` + `sessionStorage`) в шифрованной SQLite + **`autoreg key rotate`** |
+| **Отчёты и DX для агентов** | Сырой stderr | Авто **`report.html`**, `--trace retain-on-failure` (`trace.zip`), **`autoreg proxy fpcheck`** (JA4), **`autoreg skill install`**, **10-tool MCP (`2026-07-28`)** |
 
 ## Возможности
 
 - **Анализ регистрации:** изучение форм, элементов управления, запросов и признаков защиты; формирование отчёта и заготовки YAML-адаптера.
 - **Работа через браузер и HTTP:** интерактивные сценарии на Patchright, Playwright, **Camoucat** (преемник Camoufox с автоматическим fallback), опциональных `cloakbrowser` (`0.8.1+`), `invisible_playwright` (`79.x`), внешнем **`--engine cdp`** (`AUTOREG_CDP_URL` для Lightpanda/Obscura/Steel/удалённых API) и `curl_cffi` (`>=0.17.1`) для протокольных сценариев.
-- **Подтверждение почты:** получение кодов и ссылок через Voidash, TigrMail, Mailpit (локальная QA-замена MailHog), mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers или настраиваемый HTTP-провайдер (NFKC + арабско-индийские/CJK OTP, разворот SafeLinks, повторы при HTTP 429/5xx).
+- **Подтверждение почты:** получение кодов и ссылок через Voidash, TigrMail, **AgentMail** (`agentmail`), **Mail.cx** (`mailcx`), **Mailpit** (`mailpit`, локальная QA-замена MailHog), mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers или настраиваемый HTTP-провайдер (NFKC + арабско-индийские/CJK OTP, разворот SafeLinks, повторы при HTTP 429/5xx).
+- **2FA / TOTP и Passkeys:** нативный шаг `totp` (`pyotp` или pure-stdlib RFC 6238, `otpauth://`, шифрованное хранение, CLI `accounts totp <id>`) и Chromium CDP `passkey_setup` (`WebAuthn.addVirtualAuthenticator`).
+- **Zero-LLM ARIA self-healing и шифрованные сессии:** восстановление сломанных селекторов по ARIA-дереву + `selector_cache.json`; `save_session`/`restore_session` сохраняют `storageState` + `sessionStorage` в SQLite, плюс атомарная ротация ключа **`autoreg key rotate`**.
+- **Наблюдаемость и DX:** автономный dark-mode **`report.html`** на каждый батч (`autoreg report <run_id>`), Playwright `--trace retain-on-failure` (`trace.zip`), **`autoreg proxy fpcheck`** (JA4/JA3N/Akamai HTTP/2), Draft 2020-12 **`autoreg schema`** и установка одной командой **`autoreg skill install --target agents|claude|cursor|codex|all`**.
 - **Подтверждение по SMS:** встроенные шаги `sms_buy` / `sms_code` для HeroSMS (`hero-sms.com`), `sms_man`, `tiger_sms`, `grizzlysms`, `vak_sms`, 5sim, SMSPool и `custom_http` с поддержкой `max_price` и автоотменой заказа при сбое. *(SMS-Activate и DaisySMS закрылись.)*
 - **Постоянный контекст аккаунта:** отдельный профиль браузера, ящик и назначенный прокси для каждого аккаунта; повторное использование этого контекста при повторных попытках.
 - **Отложенное подтверждение:** сохранение аккаунта со статусом `pending`, затем восстановление его зашифрованной почтовой сессии в отдельном процессе `verify` без пропуска писем, пришедших между запусками.
@@ -56,7 +63,7 @@ flowchart LR
 - **Шифрованное хранение:** защита паролей, учётных данных прокси и почтовых сессий с помощью Fernet в SQLite; экспорт аккаунтов в JSON, CSV или JSONL.
 - **Диагностика:** проверка окружения, журнал выполнения, снимки состояния при сбоях, проверка согласованности отпечатка браузера и локальный сервер для сквозных тестов.
 
-В репозитории находятся **9 шаблонов адаптеров** и **14 справочных материалов**. Адаптеры описывают отдельные сервисы, а движок выполнения остаётся общим.
+В репозитории находятся **11 шаблонов адаптеров** (включая `totp-2fa-signup.yaml` и `better-auth-email.yaml`), **14 справочных материалов**, **JSON Schema Draft 2020-12** (`schemas/adapter.schema.json`) и **локальные бенчмарки** (`evals/README.md`).
 
 ## Установка
 
@@ -72,14 +79,14 @@ python -m patchright install chromium
 
 ### Установка из ZIP релиза
 
-Скачайте `autoreg-agent-skill-1.2.0.zip` из [релиза v1.2.0](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.2.0). В архиве находится корневая папка `autoreg/`. Распакуйте её в каталог скиллов вашего агента, например `~/.agents/skills/`.
+Скачайте `autoreg-agent-skill-2.0.0.zip` из [релиза v2.0.0](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v2.0.0). В архиве находится корневая папка `autoreg/`. Распакуйте её в каталог скиллов вашего агента (или запустите `python scripts/autoreg.py skill install --target all`).
 
 Затем установите Python-зависимости и выбранный браузер командами выше. В релизе также находится `SHA256SUMS.txt` для проверки контрольной суммы архива.
 
 Для Windows PowerShell:
 
 ```powershell
-Expand-Archive .\autoreg-agent-skill-1.2.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
+Expand-Archive .\autoreg-agent-skill-2.0.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
 python -m pip install -r "$env:USERPROFILE\.agents\skills\autoreg\requirements.txt"
 python -m patchright install chromium
 ```
@@ -187,7 +194,7 @@ autoreg/
 
 ## Проверка работы
 
-Подтверждённый набор проверок — **78 модульных и 12 сквозных тестов** (плюс 2 E2E-теста для Camoucat/Camoufox при наличии скачанного браузера; всего 14 E2E-тестов). Сквозные проверки используют встроенный локальный тестовый сервис: регистрация через браузер, протокольные сценарии, условия `when`/`unless` и `wait_any`, встроенные шаги SMS и CAPTCHA, отложенное подтверждение через ящик с токеном доступа, recon, действия ввода и тестовые сценарии vision-интеграции.
+Подтверждённый набор проверок — **84 модульных и 12 сквозных тестов** (плюс 2 E2E-теста для Camoucat/Camoufox при наличии скачанного браузера; всего 14 E2E-тестов). Бенчмарки — в [`evals/README.md`](evals/README.md) (`10/10` мультиязычных OTP, `4/4` zero-LLM ARIA self-heal, `11/11` адаптеров, `3/3` RFC 6238 TOTP, `6,416` Fernet ops/s).
 
 ```bash
 cd ~/.agents/skills/autoreg

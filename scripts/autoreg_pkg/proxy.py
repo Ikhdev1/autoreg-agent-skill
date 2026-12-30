@@ -198,6 +198,50 @@ def probe(proxy: Proxy | None, *, timeout: float = 12.0) -> dict[str, Any]:
     raise ProxyError(f"Proxy probe failed via {proxy or 'direct'}: {redact(last)}") from last
 
 
+def tls_fingerprint(proxy: Proxy | None = None, *, impersonate: str = "chrome",
+                    timeout: float = 15.0) -> dict[str, Any]:
+    """Probe JA4/JA3N/Akamai HTTP/2 fingerprint through the given proxy."""
+    try:
+        from curl_cffi import requests as curl_requests
+        session_kwargs: dict[str, Any] = {}
+        if impersonate and impersonate not in {"none", "off"}:
+            session_kwargs["impersonate"] = impersonate
+        proxies = requests_proxies(proxy)
+        if proxies:
+            session_kwargs["proxies"] = proxies
+        getter = lambda url: curl_requests.get(url, timeout=timeout, **session_kwargs)
+        client = f"curl_cffi ({impersonate})"
+    except Exception:
+        proxies = requests_proxies(proxy)
+        getter = lambda url: requests.get(url, proxies=proxies, timeout=timeout)
+        client = "requests"
+
+    last: Exception | None = None
+    for url in ("https://tls.peet.ws/api/all", "https://tls.browserleaks.com/json"):
+        try:
+            resp = getter(url)
+            if resp.status_code >= 400:
+                raise ProxyError(f"HTTP {resp.status_code} from {url}")
+            data = resp.json() or {}
+            tls = data.get("tls") or {}
+            http2 = data.get("http2") or {}
+            return {
+                "source": url,
+                "client": client,
+                "proxy": proxy.safe() if proxy else "direct",
+                "ip": data.get("ip"),
+                "tls_version": tls.get("version") or data.get("tls_version"),
+                "ja3_hash": tls.get("ja3_hash") or data.get("ja3_hash"),
+                "ja3n_hash": tls.get("ja3n_hash") or data.get("ja3n_hash"),
+                "ja4": tls.get("ja4") or data.get("ja4"),
+                "akamai_h2": http2.get("akamai_fingerprint_hash") or data.get("akamai_hash"),
+                "user_agent": data.get("user_agent"),
+            }
+        except Exception as exc:
+            last = exc
+    raise ProxyError(f"TLS fingerprint check failed via {proxy or 'direct'}: {redact(last)}") from last
+
+
 class ProxyPool:
     """Sticky-by-key selection with health tracking."""
 

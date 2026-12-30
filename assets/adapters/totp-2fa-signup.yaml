@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Ikhdev1/autoreg-agent-skill/main/schemas/adapter.schema.json
+name: totp-2fa-signup
+mode: browser
+engine: auto
+tracing: retain-on-failure
+self_heal:
+  enabled: true
+  llm: false
+
+vars:
+  base_url: "https://target.example"
+  signup_url: "{{base_url}}/signup"
+  totp_secret: "JBSWY3DPEHPK3PXP"
+
+mail:
+  provider: mailpit
+
+steps:
+  - goto: "{{signup_url}}"
+  - fill: {target: "input[type=email]", value: "{{email}}", heal_hint: "email address"}
+  - fill: {target: "input[type=password]", value: "{{password}}", heal_hint: "password"}
+  - click: {target: "button[type=submit]", heal_hint: "create account sign up"}
+  - otp: {target: "input[name=code]", timeout: 120}
+  - totp: {secret: "{{totp_secret}}", target: "input[name=totp_code]"}
+  - save_session: {}
+
+verify:
+  steps:
+    - restore_session: {}
+    - goto: "{{base_url}}/dashboard"
+    - assert: {text: "Welcome"}

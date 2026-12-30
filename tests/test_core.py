@@ -1462,7 +1462,7 @@ class V120UpgradeTest(unittest.TestCase):
             "params": {"protocolVersion": "2026-07-28"},
         })
         self.assertEqual(init_res["result"]["protocolVersion"], "2026-07-28")
-        self.assertEqual(init_res["result"]["serverInfo"]["version"], "1.2.0")
+        self.assertEqual(init_res["result"]["serverInfo"]["version"], "2.0.0")
         with tempfile.TemporaryDirectory() as tmp:
             res = autoreg_mcp.handle_request({
                 "jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -1470,7 +1470,185 @@ class V120UpgradeTest(unittest.TestCase):
             })
             self.assertFalse(res["result"]["isError"])
             self.assertIn("structuredContent", res["result"])
-            self.assertEqual(res["result"]["structuredContent"]["version"], "1.2.0")
+            self.assertEqual(res["result"]["structuredContent"]["version"], "2.0.0")
+
+
+class V200UpgradeTest(unittest.TestCase):
+    def test_selfheal_aria_parse_rank_and_cache(self):
+        from autoreg_pkg.flow import FlowContext, _run_browser_step_with_heal, load_adapter
+        from autoreg_pkg.selfheal import SelectorCache, extract_hints, parse_aria_snapshot, rank_candidates
+
+        snap = """
+- document:
+  - textbox "Work email address" [ref=e1]
+  - button "Continue with email" [ref=e2]
+"""
+        cands = parse_aria_snapshot(snap)
+        ranked = rank_candidates(cands, action="fill", hints=extract_hints("#old-email", {"heal_hint": "email"}))
+        self.assertEqual(ranked[0][1].name, "Work email address")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ap = root / "a.yaml"
+            ap.write_text("name: sh-svc\nsteps:\n  - click: '#old-btn'\n", encoding="utf-8")
+            settings = Settings(home=root)
+            calls = []
+
+            class FakeSession:
+                def aria_snapshot(self, max_chars=8000):
+                    return snap
+
+            def fake_exec(ctx, action, params):
+                calls.append(params.get("target"))
+                if params.get("target") == "#old-btn":
+                    raise RuntimeError("selector timeout")
+                return "clicked"
+
+            ctx = FlowContext(
+                settings=settings, adapter=load_adapter(ap), store=None,
+                run_id="r1", attempt=1, email="a@x.test", password="pw",
+                mailbox=None, mail_provider=None, profile={}, profile_dir=root,
+                proxy=None, artifacts_dir=root, session=FakeSession(), page=mock.Mock(),
+            )
+            with mock.patch("autoreg_pkg.flow.execute_browser_step", side_effect=fake_exec):
+                res = _run_browser_step_with_heal(ctx, 1, "click", {"target": "#old-btn", "heal_hint": "continue"})
+            self.assertEqual(res, "clicked")
+            self.assertEqual(ctx.self_heals, 1)
+            cache = SelectorCache(root / "selector_cache.json")
+            ck = cache.key("sh-svc", 1, "click", "#old-btn")
+            self.assertEqual(cache.get(ck), {"role": "button", "name": "Continue with email"})
+
+    def test_totp_rfc6238_stdlib_and_privacy(self):
+        import contextlib
+        import io
+        from autoreg_pkg.flow import FlowContext, _do_totp, load_adapter
+        from autoreg_pkg.totp import _stdlib_totp, generate_totp, parse_otpauth, verify_totp
+
+        secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+        self.assertEqual(_stdlib_totp(secret, digits=8, timestamp=59), "94287082")
+        self.assertEqual(generate_totp(secret, digits=8, timestamp=1111111109), "07081804")
+        self.assertTrue(verify_totp(secret, "89005924", digits=8, timestamp=1234567890))
+        uri = parse_otpauth(f"otpauth://totp/Acme:alice@x.test?secret={secret}&issuer=Acme&digits=6&period=30")
+        self.assertEqual(uri["issuer"], "Acme")
+        self.assertEqual(uri["account"], "alice@x.test")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ap = root / "t.yaml"
+            ap.write_text("name: t\nsteps:\n  - log: hi\n", encoding="utf-8")
+            ctx = FlowContext(
+                settings=Settings(home=root), adapter=load_adapter(ap), store=None,
+                run_id="r1", attempt=1, email="a@x.test", password="pw",
+                mailbox=None, mail_provider=None, profile={}, profile_dir=root,
+                proxy=None, artifacts_dir=root,
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stderr(buf):
+                code = _do_totp(ctx, {"secret": secret})
+            self.assertEqual(ctx.vars["totp"], code)
+            self.assertNotIn(code, buf.getvalue())
+
+    def test_passkey_setup_cdp(self):
+        from autoreg_pkg.totp import setup_virtual_passkey
+        cdp = mock.Mock()
+        cdp.send.side_effect = [None, {"authenticatorId": "auth-1"}]
+        page = mock.Mock()
+        page.context.new_cdp_session.return_value = cdp
+        res = setup_virtual_passkey(page)
+        self.assertEqual(res["authenticatorId"], "auth-1")
+        self.assertEqual(cdp.send.call_args_list[0][0][0], "WebAuthn.enable")
+
+    def test_store_session_totp_rotate_key_and_txt_export(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            settings = Settings(home=root)
+            store = Store(settings)
+            try:
+                aid = store.upsert_account(
+                    service="v2", email="alice@v2.test", password="pw-v2",
+                    status="verified", proxy_secret="http://u:p@1.2.3.4:8080",
+                )
+                store.set_session_state(aid, {"cookies": [{"name": "sid", "value": "xyz"}], "session_storage": {"https://x.test": {"k": "v"}}})
+                store.set_totp_secret(aid, "JBSWY3DPEHPK3PXP")
+                pub = store.get_account(aid).public()
+                self.assertTrue(pub["has_session_state"])
+                self.assertTrue(pub["has_totp"])
+                self.assertNotIn("JBSWY3DPEHPK3PXP", json.dumps(pub))
+
+                old_key = settings.paths.key.read_bytes()
+                rot = store.rotate_key()
+                self.assertEqual(rot["rotated_accounts"], 1)
+                self.assertNotEqual(settings.paths.key.read_bytes(), old_key)
+                self.assertEqual(store.get_password(aid), "pw-v2")
+                self.assertEqual(store.get_proxy(aid), "http://u:p@1.2.3.4:8080")
+                self.assertEqual(store.get_totp_secret(aid), "JBSWY3DPEHPK3PXP")
+                self.assertEqual(store.get_session_state(aid)["cookies"][0]["value"], "xyz")
+
+                txt_path = root / "out.txt"
+                store.export(txt_path, include_secrets=True)
+                self.assertEqual(txt_path.read_text(encoding="utf-8").strip(), "alice@v2.test----pw-v2")
+            finally:
+                store.close()
+
+    def test_html_report_xss_safe_and_redacted(self):
+        from autoreg_pkg.report import generate_html_report
+        with tempfile.TemporaryDirectory() as tmp:
+            out = generate_html_report(
+                {
+                    "run_id": "r-v2", "service": "svc<script>", "total": 2,
+                    "success": 1, "verified": 1, "failed": 1,
+                    "results": [
+                        {"task": "t1", "email": "a@x.test", "status": "verified", "ok": True, "self_heals": 2},
+                        {"task": "t2", "email": "b@x.test", "status": "failed", "ok": False, "kind": "proxy",
+                         "error": "fail http://alice:topsecret@1.2.3.4:8080 <b>x</b>"},
+                    ],
+                },
+                out_path=Path(tmp) / "report.html",
+            )
+            html_txt = out.read_text(encoding="utf-8")
+            self.assertNotIn("<script>", html_txt)
+            self.assertNotIn("topsecret", html_txt)
+            self.assertIn("66.7%" if False else "50.0%", html_txt)
+            self.assertIn("Self-Heals", html_txt)
+
+    def test_schema_matches_actions_and_new_mail_proxy_tools(self):
+        from autoreg_pkg.flow import ALL_ACTIONS
+        from autoreg_pkg.mail import AgentMailProvider, MailCxProvider
+        from autoreg_pkg.proxy import tls_fingerprint
+        from autoreg_pkg.schema import build_adapter_schema
+        import autoreg_mcp
+
+        schema = build_adapter_schema()
+        self.assertEqual(schema["$schema"], "https://json-schema.org/draft/2020-12/schema")
+        enum_actions = set(schema["properties"]["steps"]["items"]["oneOf"][0]["properties"]["action"]["enum"])
+        self.assertEqual(enum_actions, ALL_ACTIONS)
+
+        am = AgentMailProvider({"key": "am-k"})
+        with mock.patch("autoreg_pkg.mail._http_json", side_effect=[
+            {"inbox_id": "inb-1", "email": "bot@agentmail.to"},
+            {"messages": [{"message_id": "m1", "from": {"address": "a@b.test"}, "subject": "Hi", "text": "Code 112233"}]},
+        ]):
+            box = am.create()
+            self.assertEqual(box.address, "bot@agentmail.to")
+            self.assertEqual(len(am.messages(box)), 1)
+
+        mcx = MailCxProvider({"key": "tm_live_x", "domain": "uqu.me"})
+        mbox = mcx.create()
+        self.assertTrue(mbox.address.endswith("@uqu.me"))
+        resp_204 = mock.Mock(status_code=204, content=b"")
+        with mock.patch("requests.get", return_value=resp_204):
+            self.assertEqual(mcx.messages(mbox), [])
+
+        fake_tls = mock.Mock(status_code=200)
+        fake_tls.json.return_value = {"ip": "9.9.9.9", "tls": {"version": "TLSv1.3", "ja4": "t13d_ok"}, "http2": {"akamai_fingerprint_hash": "h2ok"}}
+        with mock.patch("curl_cffi.requests.get", return_value=fake_tls):
+            fp = tls_fingerprint(None)
+        self.assertEqual(fp["ja4"], "t13d_ok")
+        self.assertEqual(fp["akamai_h2"], "h2ok")
+
+        tools = {t["name"] for t in autoreg_mcp.handle_request({"jsonrpc": "2.0", "id": 9, "method": "tools/list"})["result"]["tools"]}
+        self.assertEqual(len(tools), 10)
+        self.assertTrue({"autoreg_schema", "autoreg_report", "autoreg_proxy_check"} <= tools)
 
 
 if __name__ == "__main__":

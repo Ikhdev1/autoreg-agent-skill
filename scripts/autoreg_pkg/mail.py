@@ -1086,6 +1086,122 @@ class MailpitProvider(MailProvider):
 
 
 # --------------------------------------------------------------------------
+# AgentMail (agent-native REST API v0) & Mail.cx (REST + long-poll v1)
+# --------------------------------------------------------------------------
+
+class AgentMailProvider(MailProvider):
+    name = "agentmail"
+
+    def __init__(self, cfg: dict[str, Any] | None = None):
+        super().__init__(cfg)
+        self.base = str(self.cfg.get("base") or "https://api.agentmail.to/v0").rstrip("/")
+        self.key = self.cfg.get("key") or self.cfg.get("api_key")
+        if not self.key:
+            raise ConfigError("mail.agentmail requires key")
+
+    def _headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.key}", "Accept": "application/json"}
+
+    def create(self) -> Mailbox:
+        body: dict[str, Any] = {}
+        for field_name in ("username", "domain", "display_name", "client_id"):
+            if self.cfg.get(field_name):
+                body[field_name] = self.cfg[field_name]
+        data = _http_json("POST", f"{self.base}/inboxes",
+                          headers={**self._headers(), "Content-Type": "application/json"},
+                          json_body=body)
+        address = (data or {}).get("email")
+        inbox_id = (data or {}).get("inbox_id") or address
+        if not address:
+            raise MailError(f"agentmail create returned no email: {redact(data)}")
+        return Mailbox(address=str(address), token=str(self.key),
+                       meta={"base": self.base, "inbox_id": str(inbox_id)})
+
+    def messages(self, box: Mailbox) -> list[Message]:
+        base = box.meta.get("base", self.base)
+        inbox_id = box.meta.get("inbox_id") or box.address
+        headers = {"Authorization": f"Bearer {box.token or self.key}", "Accept": "application/json"}
+        data = _http_json("GET", f"{base}/inboxes/{inbox_id}/messages", headers=headers)
+        items = (data or {}).get("messages") or []
+        out: list[Message] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            sender = item.get("from") or ""
+            if isinstance(sender, dict):
+                sender = sender.get("address") or sender.get("email") or ""
+            out.append(Message(
+                id=str(item.get("message_id") or item.get("id") or ""),
+                sender=str(sender),
+                subject=str(item.get("subject") or ""),
+                body=str(item.get("html") or item.get("text") or ""),
+                received_at=_norm_ts(item.get("created_at")),
+                to=box.address,
+                raw={"id": item.get("message_id") or item.get("id")},
+            ))
+        return out
+
+
+class MailCxProvider(MailProvider):
+    """Mail.cx API-first implicit inbox (`GET /v1/inbox/{address}`)."""
+
+    name = "mailcx"
+
+    def __init__(self, cfg: dict[str, Any] | None = None):
+        super().__init__(cfg)
+        self.base = str(self.cfg.get("base") or "https://api.mail.cx/v1").rstrip("/")
+        self.key = self.cfg.get("key") or self.cfg.get("api_key") or self.cfg.get("token")
+        if not self.key:
+            raise ConfigError("mail.mailcx requires key (x-api-token)")
+        self.domain = str(self.cfg.get("domain") or "")
+
+    def _headers(self) -> dict[str, str]:
+        return {"x-api-token": str(self.key), "Accept": "application/json"}
+
+    def create(self) -> Mailbox:
+        import secrets as _secrets
+        domain = self.domain
+        if not domain:
+            cfg_data = _http_json("GET", f"{self.base}/config", headers=self._headers()) or {}
+            domains = cfg_data.get("domains") or []
+            if not domains:
+                raise MailError("mail.cx returned no available domains; set domain explicitly")
+            domain = str(domains[0])
+        addr = self.cfg.get("address") or f"ar-{_secrets.token_hex(5)}@{domain}"
+        return Mailbox(address=str(addr), token=str(self.key), meta={"base": self.base})
+
+    def messages(self, box: Mailbox) -> list[Message]:
+        base = box.meta.get("base", self.base)
+        headers = {"x-api-token": str(box.token or self.key), "Accept": "application/json"}
+        resp = requests.get(f"{base}/inbox/{box.address}", headers=headers,
+                            params={"wait": "0"}, timeout=30)
+        if resp.status_code == 204 or not resp.content:
+            return []
+        if resp.status_code >= 400:
+            raise MailError(f"mailcx HTTP {resp.status_code}: {redact(resp.text[:250])}")
+        items = (resp.json() or {}).get("emails") or []
+        out: list[Message] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "")
+            if not mid:
+                continue
+            detail = _http_json("GET", f"{base}/email/{mid}", headers=headers) or {}
+            body = str(detail.get("html_body") or detail.get("text_body") or "")
+            out.append(Message(
+                id=mid,
+                sender=str(detail.get("from") or item.get("from") or ""),
+                subject=str(detail.get("subject") or item.get("subject") or ""),
+                body=body,
+                received_at=_norm_ts(detail.get("created_at") or item.get("created_at")),
+                to=str(item.get("to") or box.address),
+                raw={"id": mid},
+            ))
+        return out
+
+
+# --------------------------------------------------------------------------
 # custom HTTP provider (declarative; good for adding a new temp-mail API)
 # --------------------------------------------------------------------------
 
@@ -1185,6 +1301,9 @@ PROVIDERS: dict[str, type[MailProvider]] = {
     "mail.gw": MailGWProvider,
     "voidash": VoidashProvider,
     "tigrmail": TigrMailProvider,
+    "agentmail": AgentMailProvider,
+    "mailcx": MailCxProvider,
+    "mail.cx": MailCxProvider,
     "mailpit": MailpitProvider,
     "imap": ImapProvider,
     "outlook_graph": OutlookGraphProvider,

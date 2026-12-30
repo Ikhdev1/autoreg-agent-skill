@@ -312,6 +312,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         var_overrides=overrides, email=args.email, password=args.password,
         stop_on_error=args.stop_on_error,
         max_consecutive_failures=args.max_failures,
+        trace=args.trace,
     )
     _emit(summary.as_dict(), args.json)
     return 0 if summary.failed == 0 else 1
@@ -373,6 +374,18 @@ def cmd_accounts(args: argparse.Namespace) -> int:
                                 service=args.service, status=args.status)
             print(f"exported {count} account(s) to {path}"
                   + (" (with secrets)" if args.secrets else ""))
+            return 0
+        if sub == "totp":
+            import time as _time
+            from .totp import generate_totp, parse_otpauth
+            secret = store.get_totp_secret(args.account_id)
+            if not secret:
+                raise ConfigError(f"Account {args.account_id} has no stored TOTP secret")
+            meta = parse_otpauth(secret)
+            period = int(meta["period"])
+            code = generate_totp(secret)
+            expires_in = period - (int(_time.time()) % period)
+            _emit({"account_id": args.account_id, "code": code, "expires_in": expires_in}, args.json)
             return 0
         if sub == "delete":
             if not args.yes:
@@ -436,6 +449,12 @@ def cmd_mail(args: argparse.Namespace) -> int:
 
 
 def cmd_proxy(args: argparse.Namespace) -> int:
+    if args.action == "fpcheck":
+        from .proxy import tls_fingerprint
+        proxy = parse_proxy(args.url) if args.url else None
+        result = tls_fingerprint(proxy, impersonate=args.impersonate)
+        _emit(result, args.json)
+        return 0
     if args.pool:
         settings = load_settings(args.home)
         settings.paths.ensure()
@@ -542,6 +561,81 @@ def cmd_sms(args: argparse.Namespace) -> int:
         provider.close()
 
 
+def cmd_schema(args: argparse.Namespace) -> int:
+    from .schema import export_adapter_schema
+    schema = export_adapter_schema(args.out)
+    if args.out:
+        print(f"wrote schema to {args.out}")
+    else:
+        _emit(schema, True)
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from .report import generate_html_report
+    settings = load_settings(args.home)
+    settings.paths.ensure()
+    store = Store(settings)
+    try:
+        rows = store.list_runs(run_id=args.run_id, limit=500)
+        if not rows:
+            raise ConfigError(f"No runs found for run_id={args.run_id!r}")
+        service = rows[0].get("service") or "unknown"
+        out_path = Path(args.out) if args.out else (settings.paths.artifacts / args.run_id / "report.html")
+        summary = {"run_id": args.run_id, "service": service, "total": len(rows)}
+        rp = generate_html_report(summary, out_path=out_path, runs=rows)
+        _emit({"run_id": args.run_id, "service": service, "runs": len(rows), "report_html": str(rp)}, args.json)
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_key(args: argparse.Namespace) -> int:
+    settings = load_settings(args.home)
+    settings.paths.ensure()
+    store = Store(settings)
+    try:
+        res = store.rotate_key()
+        _emit(res, args.json)
+        return 0
+    finally:
+        store.close()
+
+
+def cmd_skill(args: argparse.Namespace) -> int:
+    home_dir = Path.home()
+    targets_map = {
+        "agents": home_dir / ".agents" / "skills" / "autoreg",
+        "claude": home_dir / ".claude" / "skills" / "autoreg",
+        "cursor": home_dir / ".cursor" / "skills" / "autoreg",
+        "codex": home_dir / ".codex" / "skills" / "autoreg",
+    }
+    selected = list(targets_map.items()) if args.target == "all" else [(args.target, targets_map[args.target])]
+    installed: list[str] = []
+    copy_items = ("SKILL.md", "README.md", "README.ru.md", "LICENSE", "requirements.txt",
+                  "pyproject.toml", "server.json", "run.sh", "run.ps1",
+                  "scripts", "assets", "references", "schemas")
+    for _name, dest in selected:
+        if dest.resolve() == SKILL_DIR.resolve():
+            installed.append(str(dest))
+            continue
+        dest.mkdir(parents=True, exist_ok=True)
+        for item_name in copy_items:
+            src = SKILL_DIR / item_name
+            if not src.exists():
+                continue
+            target = dest / item_name
+            if src.is_dir():
+                if target.exists():
+                    shutil.rmtree(target)
+                shutil.copytree(src, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            else:
+                shutil.copy2(src, target)
+        installed.append(str(dest))
+    _emit({"installed": installed, "version": __version__}, args.json)
+    return 0
+
+
 def cmd_selftest(args: argparse.Namespace) -> int:
     from .selftest import run_selftest
     return run_selftest(args.home, engine=args.engine, keep=args.keep)
@@ -624,6 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--password")
     p.add_argument("--stop-on-error", action="store_true")
     p.add_argument("--max-failures", type=int, default=None, help="circuit breaker: stop after N consecutive failures")
+    p.add_argument("--trace", choices=["off", "on", "retain-on-failure"], default=None, help="Playwright trace.zip capture mode")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("verify", help="re-check an account or all accounts")
@@ -651,6 +746,9 @@ def build_parser() -> argparse.ArgumentParser:
     ae.add_argument("--service")
     ae.add_argument("--status")
     ae.set_defaults(func=cmd_accounts)
+    at = asub.add_parser("totp", help="generate current live TOTP code for an account")
+    at.add_argument("account_id", type=int)
+    at.set_defaults(func=cmd_accounts)
     ad = asub.add_parser("delete")
     ad.add_argument("account_id", type=int)
     ad.add_argument("--yes", action="store_true")
@@ -685,11 +783,32 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=120)
     p.set_defaults(func=cmd_sms)
 
-    p = sub.add_parser("proxy", help="check a proxy exit")
-    p.add_argument("action", choices=["check"])
+    p = sub.add_parser("proxy", help="check a proxy exit or JA4/TLS fingerprint")
+    p.add_argument("action", choices=["check", "fpcheck"])
     p.add_argument("url", nargs="?")
     p.add_argument("--pool", action="store_true", help="check all proxies in configured pool / pool_file")
+    p.add_argument("--impersonate", default="chrome", help="curl_cffi TLS profile for fpcheck")
     p.set_defaults(func=cmd_proxy)
+
+    p = sub.add_parser("schema", help="export JSON Schema (Draft 2020-12) for YAML adapters")
+    p.add_argument("--out", help="write schema to file instead of stdout")
+    p.set_defaults(func=cmd_schema)
+
+    p = sub.add_parser("report", help="generate standalone dark-mode HTML report for a run")
+    p.add_argument("run_id")
+    p.add_argument("--out")
+    p.set_defaults(func=cmd_report)
+
+    p = sub.add_parser("key", help="manage store encryption key")
+    ksub = p.add_subparsers(dest="key_cmd", required=True)
+    kr = ksub.add_parser("rotate", help="atomically re-encrypt all secrets with a fresh Fernet key")
+    kr.set_defaults(func=cmd_key)
+
+    p = sub.add_parser("skill", help="install skill into AI agent directories")
+    ssub = p.add_subparsers(dest="skill_cmd", required=True)
+    si = ssub.add_parser("install")
+    si.add_argument("--target", choices=["agents", "claude", "cursor", "codex", "all"], default="agents")
+    si.set_defaults(func=cmd_skill)
 
     p = sub.add_parser("runs", help="inspect run history")
     rsub = p.add_subparsers(dest="runs_cmd", required=True)
