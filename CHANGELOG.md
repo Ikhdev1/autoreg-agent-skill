@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-31
+
+### Added
+- **Camoucat support (`--engine camoucat`)** with automatic fallback to legacy `camoufox`, plus `CAMOUCAT_INSTALL_DIR` / `CAMOUFOX_INSTALL_DIR` lookup and `camoucat.fingerprints` restoration.
+- **Generic `--engine cdp` (`AUTOREG_CDP_URL`)** via `connect_over_cdp` for Lightpanda, Obscura, Steel Browser, Browserless, AliasMode, DonutBrowser, and commercial anti-detect Local APIs.
+- **Expanded SMS-Activate-compatible family (`SMSActivateCompatibleProvider`)**: `sms_man`, `tiger_sms`, `grizzlysms`, `vak_sms` alongside `herosms`, with optional `max_price` (`maxPrice`).
+- **Mailpit local QA email provider (`mailpit`)**, Arabic-Indic & CJK/Arabic OTP extraction (`NFKC` + digit folding + lookarounds), and SafeLinks / redirect tracking URL unwrapping (`unwrap_tracking_url()`).
+- **Generic `createtask` CAPTCHA solver** (`base` + `key`) for any CapSolver/Anti-Captcha-compatible JSON endpoint (e.g. NoCaptchaAI, NextCaptcha, EzCaptcha, CapBypass).
+- **2026 Recon signatures & ARIA snapshots:** `cloudflare_turnstile_cn`, `geetest_v4`, `friendly_captcha`, `altcha`, `aws_waf`, `better_auth`, `workos`, `kinde`, `supertokens`, `authentik`, `zitadel`, and compact `BrowserSession.aria_snapshot()`.
+- **MCP Spec `2026-07-28` alignment** in zero-dependency `scripts/autoreg_mcp.py`: protocol version negotiation, `readOnlyHint` annotations, and `structuredContent` responses.
+- **Registry manifests & container:** `server.json` (Official MCP Registry schema `2025-12-11`), `glama.json`, `smithery.yaml`, reference `Dockerfile`, and `agentskills.io` frontmatter fields in `SKILL.md`.
+- **Expanded test baseline:** **78 unit tests** (`test_core.py`) + **14 E2E tests** (`test_e2e.py`).
+
+### Fixed
+- **CloakBrowser 0.8.1 (Chromium 159) breaking change:** removed deprecated `viewport` kwarg from `launch_persistent_context()`; switched to `--window-size=W,H` and `geoip=True` when proxied.
+- **invisible-playwright 79.67.0 strict timezone validation:** omits forced `timezone` when proxied without explicit `geo` so `invisible_core` auto-derives a valid zone from egress IP.
+- **Proxy privacy & DNS leaks:** `proxy.probe()` is now **HTTPS-first** (`ipwho.is` → `ipinfo.io` Lite if `IPINFO_TOKEN` is set → `ip-api.com` fallback); `Proxy.requests()` uses `socks5h://` for remote DNS; Chromium proxy args add `--disable-quic`.
+- **Security & CI upgrades:** bumped floors to `curl_cffi>=0.17.1` (CVE-2026-33752), `cryptography>=51.0.1` (skips broken `51.0.0`), `PyYAML>=6.0.5` (CVE-2026-142207), `requests>=2.34.2`; migrated `pyproject.toml` to PEP 639 (`license-files`, `setuptools>=77`) and made `camoucat`/`cloakbrowser`/`invisible-playwright` optional extras to avoid peer conflicts; upgraded GitHub Actions workflows to **Node 24** (`actions/checkout@v7`, `actions/setup-python@v7`).
+- **Provider docs cleanup:** flagged permanently shut-down **SMS-Activate** (Dec 2025) and **DaisySMS** (Mar 2026), dead **1secmail** / **tempcoda**, abandoned **MailHog**, and **Smartproxy → Decodo** rebrand; documented Microsoft Graph OAuth2 deadline (Jan 2027).
+
 ## [1.1.0] - 2026-12-11
 
 ### Added

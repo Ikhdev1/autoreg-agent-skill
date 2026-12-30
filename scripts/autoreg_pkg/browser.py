@@ -26,15 +26,25 @@ from .identity import (_seed_int, camoufox_fingerprint, chromium_args,
 from .proxy import Proxy
 from .util import AutoregError, ConfigError, redact
 
-ENGINES = ("auto", "camoufox", "cloakbrowser", "invisible", "patchright", "playwright")
+ENGINES = ("auto", "camoucat", "camoufox", "cloakbrowser", "invisible", "patchright", "playwright", "cdp")
 
 
 class BrowserError(AutoregError):
     pass
 
 
+def _find_camou_package(preferred: str | None = None) -> str | None:
+    """Prefer `camoucat` (rebranded successor), fall back to legacy `camoufox`."""
+    candidates = ("camoucat",) if preferred == "camoucat" else ("camoucat", "camoufox")
+    for pkg in candidates:
+        if importlib.util.find_spec(pkg):
+            return pkg
+    return None
+
+
 def _camoufox_binary_candidates(root: Path) -> list[Path]:
-    names = ["camoufox.exe"] if sys.platform == "win32" else [
+    names = ["camoucat.exe", "camoufox.exe"] if sys.platform == "win32" else [
+        "camoucat", "camoucat-bin", "Camoucat.app/Contents/MacOS/camoucat",
         "camoufox", "camoufox-bin", "Camoufox.app/Contents/MacOS/camoufox",
     ]
     candidates: list[Path] = []
@@ -45,34 +55,54 @@ def _camoufox_binary_candidates(root: Path) -> list[Path]:
     return candidates
 
 
-def engine_available(engine: str) -> tuple[bool, str]:
-    if engine == "camoufox":
-        if not importlib.util.find_spec("camoufox"):
-            return False, "camoufox package not installed"
-        try:
-            # Do not call camoufox_path/installed_verstr: they can trigger the
-            # multiversion cleanup.  Just look for the binary under INSTALL_DIR.
-            from camoufox.pkgman import INSTALL_DIR
-            root = Path(INSTALL_DIR)
+def _check_camou(preferred: str | None = None) -> tuple[bool, str]:
+    pkg = _find_camou_package(preferred=preferred)
+    if not pkg:
+        if preferred == "camoucat":
+            return False, "camoucat package not installed (pip install camoucat)"
+        return False, "camoucat/camoufox package not installed (pip install camoucat)"
+    try:
+        # Do not call camoufox_path/installed_verstr: they can trigger the
+        # multiversion cleanup. Just look for the binary under INSTALL_DIR.
+        import json as _json
+        roots: list[Path] = []
+        for env_key in ("CAMOUCAT_INSTALL_DIR", "CAMOUFOX_INSTALL_DIR"):
+            val = os.getenv(env_key)
+            if val:
+                roots.append(Path(val).expanduser())
+        pkgman = __import__(f"{pkg}.pkgman", fromlist=["INSTALL_DIR"])
+        roots.append(Path(pkgman.INSTALL_DIR))
+        for root in roots:
             for candidate in _camoufox_binary_candidates(root):
                 if candidate.is_file():
-                    detail = "camoufox " + candidate.parent.name
+                    detail = f"{pkg} " + candidate.parent.name
                     version_file = candidate.parent / "version.json"
                     if not version_file.is_file() and candidate.parent == root:
                         version_file = root / "version.json"
                     if version_file.is_file():
                         try:
-                            import json as _json
                             data = _json.loads(version_file.read_text(encoding="utf-8"))
                             version = f"{data.get('version', '')} {data.get('release', '')}".strip()
                             if version:
-                                detail = "camoufox " + version
+                                detail = f"{pkg} " + version
                         except Exception:
                             pass
                     return True, detail
-            return False, "camoufox browser not fetched (run: python -m camoufox fetch)"
-        except Exception as exc:
-            return False, f"camoufox check failed: {redact(exc)}"
+        return False, f"{pkg} browser not fetched (run: python -m {pkg} fetch)"
+    except Exception as exc:
+        return False, f"{pkg} check failed: {redact(exc)}"
+
+
+def engine_available(engine: str) -> tuple[bool, str]:
+    if engine in {"camoucat", "camoufox"}:
+        return _check_camou(preferred="camoucat" if engine == "camoucat" else None)
+    if engine == "cdp":
+        cdp_url = os.getenv("AUTOREG_CDP_URL", "").strip()
+        if not importlib.util.find_spec("playwright"):
+            return False, "playwright required for --engine cdp"
+        if not cdp_url:
+            return False, "set AUTOREG_CDP_URL (e.g. ws://127.0.0.1:9222) for --engine cdp"
+        return True, f"cdp {cdp_url}"
     if engine == "cloakbrowser":
         if not importlib.util.find_spec("cloakbrowser"):
             return False, "cloakbrowser not installed (pip install cloakbrowser)"
@@ -142,10 +172,12 @@ class BrowserSession:
                  proxy: Proxy | None = None, engine: str | None = None,
                  headed: bool = False, stealth: bool = False,
                  har_path: Path | None = None, humanize: bool = True,
-                 timeout_step: float = 20.0, timeout_nav: float = 45.0):
+                 timeout_step: float = 20.0, timeout_nav: float = 45.0,
+                 cdp_url: str | None = None):
         self.profile = profile
         self.profile_dir = Path(profile_dir)
         self.proxy = proxy
+        self.cdp_url = cdp_url or os.getenv("AUTOREG_CDP_URL", "").strip() or None
         self.engine = resolve_engine(engine, stealth=stealth)
         self.headed = headed
         self.har_path = har_path
@@ -156,17 +188,20 @@ class BrowserSession:
         self.page: Any = None
         self._cf_cm: Any = None
         self._pw: Any = None
+        self._browser: Any = None
         self._closed = False
 
     # -- lifecycle -------------------------------------------------------
     def __enter__(self) -> "BrowserSession":
         self.profile_dir.mkdir(parents=True, exist_ok=True)
-        if self.engine == "camoufox":
+        if self.engine in {"camoucat", "camoufox"}:
             self._start_camoufox()
         elif self.engine == "cloakbrowser":
             self._start_cloakbrowser()
         elif self.engine == "invisible":
             self._start_invisible()
+        elif self.engine == "cdp":
+            self._start_cdp()
         else:
             self._start_chromium()
         pages = getattr(self.context, "pages", []) or []
@@ -176,7 +211,11 @@ class BrowserSession:
         return self
 
     def _start_camoufox(self) -> None:
-        from camoufox.sync_api import Camoufox
+        pkg = _find_camou_package(preferred="camoucat" if self.engine == "camoucat" else None)
+        if not pkg:
+            raise BrowserError("camoucat/camoufox is not installed (run: pip install camoucat)")
+        sync_mod = __import__(f"{pkg}.sync_api", fromlist=["Camoucat", "Camoufox"])
+        launcher_cls = getattr(sync_mod, "Camoucat", None) or getattr(sync_mod, "Camoufox")
         config: dict[str, Any] = {}
         opts: dict[str, Any] = {
             "headless": not self.headed,
@@ -195,7 +234,7 @@ class BrowserSession:
         }
         if self.proxy:
             opts["proxy"] = self.proxy.playwright()
-        self._cf_cm = Camoufox(**opts)
+        self._cf_cm = launcher_cls(**opts)
         self.context = self._cf_cm.__enter__()
         # The launcher normalizes generated geometry before passing it to Gecko.
         # Keep that expectation separate from both the raw identity and page readings.
@@ -213,11 +252,12 @@ class BrowserSession:
             "headless": not self.headed,
             "locale": self.profile["locale"],
             "timezone": self.profile["timezone"],
-            "viewport": {"width": viewport["width"], "height": viewport["height"]},
             "humanize": self.humanize,
+            "args": [f"--window-size={viewport['width']},{viewport['height']}"],
         }
         if self.proxy:
             opts["proxy"] = self.proxy.authenticated_url
+            opts["geoip"] = True
         self.context = cloakbrowser.launch_persistent_context(**opts)
 
     def _start_invisible(self) -> None:
@@ -227,9 +267,13 @@ class BrowserSession:
             "headless": not self.headed,
             "profile_dir": str(self.profile_dir),
             "locale": self.profile["locale"],
-            "timezone": self.profile["timezone"],
             "humanize": self.humanize,
         }
+        # invisible-playwright 79.x strictly rejects non-Windows IANA timezones.
+        # Let invisible_core auto-derive timezone from egress IP when proxied
+        # unless geo explicitly supplied a timezone.
+        if not self.proxy or self.profile.get("geo"):
+            opts["timezone"] = self.profile["timezone"]
         if self.profile.get("seed"):
             try:
                 sig = inspect.signature(InvisiblePlaywright.__init__)
@@ -241,6 +285,31 @@ class BrowserSession:
             opts["proxy"] = self.proxy.playwright()
         self._cf_cm = InvisiblePlaywright(**opts)
         self.context = self._cf_cm.__enter__()
+
+    def _start_cdp(self) -> None:
+        if not self.cdp_url:
+            raise BrowserError("AUTOREG_CDP_URL is required for --engine cdp")
+        from playwright.sync_api import sync_playwright
+        self._pw = sync_playwright().start()
+        try:
+            self._browser = self._pw.chromium.connect_over_cdp(self.cdp_url)
+            contexts = getattr(self._browser, "contexts", []) or []
+            if contexts:
+                self.context = contexts[0]
+            else:
+                ctx_opts: dict[str, Any] = {
+                    "locale": self.profile["locale"],
+                    "timezone_id": self.profile["timezone"],
+                }
+                if self.proxy:
+                    ctx_opts["proxy"] = self.proxy.playwright()
+                self.context = self._browser.new_context(**ctx_opts)
+        except Exception as exc:
+            try:
+                self._pw.stop()
+            except Exception:
+                pass
+            raise BrowserError(f"CDP connect failed ({redact(self.cdp_url)}): {redact(exc)}") from exc
 
     def _start_chromium(self) -> None:
         from .identity import host_os
@@ -328,6 +397,11 @@ class BrowserSession:
                 self._cf_cm.__exit__(None, None, None)
             except Exception:
                 pass
+        elif self._browser is not None:
+            try:
+                self._browser.close()
+            except Exception:
+                pass
         elif self.context is not None:
             try:
                 self.context.close()
@@ -362,6 +436,18 @@ class BrowserSession:
         except Exception:
             return ""
 
+    def aria_snapshot(self, *, max_chars: int = 8000) -> str:
+        """Return compact YAML accessibility snapshot when supported by the engine."""
+        try:
+            if hasattr(self.page, "aria_snapshot"):
+                snap = self.page.aria_snapshot()
+            else:
+                snap = self.page.locator("body").aria_snapshot()
+            text = str(snap or "")
+            return text[:max_chars]
+        except Exception:
+            return ""
+
     def actual_fingerprint(self) -> dict[str, Any]:
         return self.page.evaluate(profile_fingerprint_check_js())
 
@@ -390,7 +476,7 @@ def system_report() -> dict[str, Any]:
         "engines": {},
         "optional": {},
     }
-    for engine in ("camoufox", "cloakbrowser", "invisible", "patchright", "playwright"):
+    for engine in ("camoucat", "camoufox", "cloakbrowser", "invisible", "patchright", "playwright", "cdp"):
         ok, detail = engine_available(engine)
         report["engines"][engine] = {"available": ok, "detail": detail}
     for mod in ("curl_cffi", "nodriver", "zendriver"):

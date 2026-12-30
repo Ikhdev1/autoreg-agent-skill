@@ -17,14 +17,14 @@
 
 Autoreg turns any service's registration and onboarding flow into a reusable YAML adapter. Designed for AI coding agents (**Claude Code**, **Cursor**, **Codex**, **Antigravity**) and QA automation teams, it combines multi-engine browser & HTTP execution, email/SMS OTP verification, persistent profiles, proxy routing, and encrypted credential storage in one workspace-isolated workflow.
 
-[Latest Release (v1.1.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Agent Skill (`SKILL.md`)](SKILL.md) · [Adapter Reference](references/adapters.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
+[Latest Release (v1.2.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Agent Skill (`SKILL.md`)](SKILL.md) · [Adapter Reference](references/adapters.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Discussions](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
 
 ## Architecture
 
 ```mermaid
 flowchart LR
   Agent["AI Agent / CLI / MCP"] --> Engine["Autoreg YAML Engine"]
-  Engine --> Browsers["Patchright · Camoufox · CloakBrowser · HTTP"]
+  Engine --> Browsers["Patchright · Camoucat · CloakBrowser · CDP · HTTP"]
   Engine --> Verify["Email OTP · SMS · CAPTCHA"]
   Engine --> Net["Proxy Pool · Profiles"]
   Browsers --> Store["Encrypted SQLite (Fernet) + Verify / Export"]
@@ -34,24 +34,24 @@ flowchart LR
 
 ## Why Autoreg vs. Custom Scripts?
 
-| Capability | Plain Playwright / Scripts | Autoreg (`v1.1.0`) |
+| Capability | Plain Playwright / Scripts | Autoreg (`v1.2.0`) |
 |---|---|---|
-| **Recon & Authoring** | Manual DOM inspection & boilerplate code | `recon` auto-extracts auth stacks, sitekeys & starter YAML (`--interactive`) |
-| **Browser Engines & Stealth** | Single browser driver; manual fingerprint tuning | `auto` / `patchright` / `camoufox` / `cloakbrowser` / `invisible` / `curl_cffi` HTTP |
-| **Email & SMS Verification** | Custom IMAP/API glue per script | 8 email providers + 5 built-in SMS providers with auto-cancel on failure |
-| **CAPTCHA & Proxy Resilience** | Ad-hoc retries; silent proxy failures | 5 solver backends + manual/vision, circuit breaker, proxy pool & health probes |
+| **Recon & Authoring** | Manual DOM inspection & boilerplate code | `recon` auto-extracts auth stacks, sitekeys, ARIA snapshots & starter YAML (`--interactive`) |
+| **Browser Engines & Stealth** | Single browser driver; manual fingerprint tuning | `auto` / `patchright` / `camoucat` (`camoufox`) / `cloakbrowser` / `invisible` / `cdp` / `curl_cffi` HTTP |
+| **Email & SMS Verification** | Custom IMAP/API glue per script | 9 email providers (incl. `mailpit`) + 9 built-in SMS providers with auto-cancel & `max_price` |
+| **CAPTCHA & Proxy Resilience** | Ad-hoc retries; plaintext IP probes | 6 solver backends (`+createtask`) + manual/vision, circuit breaker, HTTPS-first probes & `socks5h://` |
 | **Deferred Verification** | Lost inbox context between script runs | Two-phase `pending` → `verify` restores encrypted mailbox & token baselines |
-| **AI Agent Integration** | Custom wrapper scripts for every agent | Native `SKILL.md` + zero-dependency stdio MCP server (`scripts/autoreg_mcp.py`) |
+| **AI Agent Integration** | Custom wrapper scripts for every agent | `SKILL.md` (`agentskills.io`) + zero-dep stdio MCP (`2026-07-28`) + `server.json` |
 
 ## Features
 
 - **Registration flow discovery:** inspect forms, controls, requests, and protection signals; generate a report and a starter YAML adapter.
-- **Browser and HTTP execution:** run interactive flows with Patchright, Playwright, Camoufox, or optional `cloakbrowser` and `invisible_playwright`; use `curl_cffi` for protocol-based workflows.
-- **Email verification:** retrieve codes and confirmation links through Voidash, TigrMail, mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers, or a configurable HTTP provider (with automatic HTTP 429/5xx retry).
-- **SMS verification:** built-in `sms_buy` / `sms_code` steps for HeroSMS (`sms_activate`), 5sim, SMSPool, and `custom_http`, with automatic order cancellation on flow failure.
+- **Browser and HTTP execution:** run interactive flows with Patchright, Playwright, **Camoucat** (formerly Camoufox, with automatic fallback), optional `cloakbrowser` (`0.8.1+`), `invisible_playwright` (`79.x`), external **`--engine cdp`** (`AUTOREG_CDP_URL` for Lightpanda/Obscura/Steel/remote APIs), or `curl_cffi` (`>=0.17.1`) for protocol workflows.
+- **Email verification:** retrieve codes and confirmation links through Voidash, TigrMail, Mailpit (local QA replacement for MailHog), mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers, or a configurable HTTP provider (NFKC + Arabic-Indic/CJK OTP extraction, SafeLinks URL unwrapping, HTTP 429/5xx retry).
+- **SMS verification:** built-in `sms_buy` / `sms_code` steps for HeroSMS (`hero-sms.com`), `sms_man`, `tiger_sms`, `grizzlysms`, `vak_sms`, 5sim, SMSPool, and `custom_http`, with optional `max_price` and automatic order cancellation on flow failure. *(Note: legacy SMS-Activate & DaisySMS permanently shut down.)*
 - **Persistent account context:** associate each account with its browser profile, mailbox, and proxy assignment; reuse that context across retries.
 - **Deferred confirmation:** save an account as `pending`, then restore its encrypted mailbox session in a separate `verify` process without excluding messages that arrived in the meantime.
-- **CAPTCHA integrations:** connect 2captcha, YesCaptcha, CapSolver, CapMonster Cloud, Anti-Captcha, local services, or manual handling in both browser and protocol modes. Vision and speech-to-text workflows use separately configured model endpoints.
+- **CAPTCHA integrations:** connect 2captcha, YesCaptcha, CapSolver, CapMonster Cloud, Anti-Captcha, generic `createtask` (NoCaptchaAI / NextCaptcha / EzCaptcha / CapBypass), local services, or manual handling in both browser and protocol modes. Vision and speech-to-text workflows use separately configured model endpoints.
 - **Interaction tools:** selector-based actions, native-style input, segmented OTP fields, CDP mouse controls, and screenshot-based clicks.
 - **Encrypted storage:** protect passwords, proxy credentials, and mailbox sessions with Fernet in SQLite; export account records as JSON, CSV, or JSONL.
 - **Operational diagnostics:** environment checks, execution records, failure captures, fingerprint consistency checks, and a local end-to-end test server.
@@ -72,14 +72,14 @@ python -m patchright install chromium
 
 ### Install from the release ZIP
 
-Download `autoreg-agent-skill-1.1.0.zip` from the [v1.1.0 release](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.1.0). The archive contains a top-level `autoreg/` directory. Extract it into the skill directory used by your agent, such as `~/.agents/skills/`.
+Download `autoreg-agent-skill-1.2.0.zip` from the [v1.2.0 release](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.2.0). The archive contains a top-level `autoreg/` directory. Extract it into the skill directory used by your agent, such as `~/.agents/skills/`.
 
 Then install the Python dependencies and the selected browser as shown above. Release assets include `SHA256SUMS.txt` for archive verification.
 
 For Windows PowerShell:
 
 ```powershell
-Expand-Archive .\autoreg-agent-skill-1.1.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
+Expand-Archive .\autoreg-agent-skill-1.2.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
 python -m pip install -r "$env:USERPROFILE\.agents\skills\autoreg\requirements.txt"
 python -m patchright install chromium
 ```
@@ -88,19 +88,15 @@ python -m patchright install chromium
 
 ### Optional engines
 
-`cloakbrowser` and `invisible_playwright` are installed separately:
+`camoucat` (formerly `camoufox`), `cloakbrowser`, and `invisible_playwright` are installed separately to avoid peer-dependency conflicts:
 
 ```bash
+python -m pip install "camoucat[geoip]" && python -m camoucat fetch
 python -m pip install cloakbrowser
-python -m pip install invisible-playwright
-python -m invisible_playwright fetch
+python -m pip install invisible-playwright && python -m invisible_playwright fetch
 ```
 
-Select them explicitly with `--engine cloakbrowser` or `--engine invisible`. Standard `auto` selection prefers Patchright; adapters with `stealth: true` prefer Camoufox when available (falling back to `cloakbrowser`, `invisible`, `patchright`, `playwright`). Camoufox requires its own browser download:
-
-```bash
-python -m camoufox fetch
-```
+Select them explicitly with `--engine camoucat`, `--engine cloakbrowser`, `--engine invisible`, or `--engine cdp` (`AUTOREG_CDP_URL=ws://127.0.0.1:9222`). Standard `auto` selection prefers Patchright; adapters with `stealth: true` prefer `camoucat` / `camoufox` when available (falling back to `cloakbrowser`, `invisible`, `patchright`, `playwright`).
 
 ## Quick Start
 
@@ -191,7 +187,7 @@ autoreg/
 
 ## Verification
 
-The verified test baseline is **70 unit tests and 12 end-to-end tests** (plus 2 Camoufox-specific persistence/geometry E2E tests when Camoufox is fetched; 14 E2E tests total). End-to-end coverage uses the bundled local mock service and includes browser registration, protocol flows, conditional steps (`when`/`unless`) and `wait_any`, built-in SMS & CAPTCHA steps, deferred verification with a token-protected inbox, recon, input actions, and vision integration fixtures.
+The verified test baseline is **78 unit tests and 12 end-to-end tests** (plus 2 Camoufox-specific persistence/geometry E2E tests when Camoucat/Camoufox is fetched; 14 E2E tests total). End-to-end coverage uses the bundled local mock service and includes browser registration, protocol flows, conditional steps (`when`/`unless`) and `wait_any`, built-in SMS & CAPTCHA steps, deferred verification with a token-protected inbox, recon, input actions, and vision integration fixtures.
 
 ```bash
 cd ~/.agents/skills/autoreg

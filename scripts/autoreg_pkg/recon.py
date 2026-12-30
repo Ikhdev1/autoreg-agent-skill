@@ -29,10 +29,15 @@ STATIC_EXT = re.compile(
 
 PROTECTION_SIGNATURES: dict[str, list[str]] = {
     "cloudflare_turnstile": ["challenges.cloudflare.com/turnstile", "cf-turnstile", "turnstile"],
+    "cloudflare_turnstile_cn": ["challenges.cloudflare-cn.com"],
     "cloudflare_challenge": ["cdn-cgi/challenge-platform", "__cf_chl", "cf_chl_opt"],
     "hcaptcha": ["hcaptcha.com", "h-captcha"],
     "recaptcha": ["recaptcha.net", "google.com/recaptcha", "g-recaptcha"],
-    "arkose": ["arkoselabs", "funcaptcha", "arkose"],
+    "arkose": ["arkoselabs", "funcaptcha", "arkose", "matchkey", "arkose-capi"],
+    "geetest_v4": ["gt4.js", "gcaptcha4", "geetest"],
+    "friendly_captcha": ["friendlycaptcha", "frc-captcha"],
+    "altcha": ["altcha-widget", "altcha.min.js"],
+    "aws_waf": ["awswaf", "aws-waf-token", "challenge.js"],
     "datadome": ["datadome", "dd_cookie"],
     "perimeterx": ["perimeterx", "px-cdn", "_px"],
     "kasada": ["kasada", "kpsdk"],
@@ -47,6 +52,12 @@ AUTH_STACK_SIGNATURES: dict[str, list[str]] = {
     "firebase_auth": ["identitytoolkit.googleapis.com", "firebaseauth", "accounts:signUp"],
     "aws_cognito": ["cognito-idp", "amazoncognito.com"],
     "nextauth": ["/api/auth/csrf", "/api/auth/signin", "next-auth"],
+    "better_auth": ["/api/auth/sign-up", "better-auth"],
+    "workos": ["workos.com", "authkit"],
+    "kinde": ["kinde.com", "kinde-auth"],
+    "supertokens": ["/auth/signup", "supertokens"],
+    "authentik": ["/if/flow/", "authentik"],
+    "zitadel": ["zitadel", "/ui/login/"],
     "new_api": ["/api/user/register", "/api/verification", "turnstile"],
     "keycloak": ["/realms/", "/protocol/openid-connect/"],
 }
@@ -116,7 +127,7 @@ def recon(settings: Settings, url: str, *, engine: str = "auto",
     chosen = resolve_engine(engine, stealth=False)
     profile = make_profile(f"recon:{host}:{short_id()}", os_name=host_os(), engine=chosen)
     profile_dir = out / "profile"
-    har_path = out / "network.har" if chosen != "camoufox" else None
+    har_path = out / "network.har" if chosen not in {"camoufox", "camoucat"} else None
     if interactive:
         headed = True
 
@@ -192,6 +203,7 @@ def recon(settings: Settings, url: str, *, engine: str = "auto",
             captcha_info = captcha_mod.detect(page) or {}
         except Exception:
             captcha_info = {}
+        aria_snap = session.aria_snapshot(max_chars=6000)
         final_url = page.url
         page.screenshot(path=str(out / "page.png"), full_page=True)
         html = session.content()
@@ -217,6 +229,7 @@ def recon(settings: Settings, url: str, *, engine: str = "auto",
         "auth_stacks": auth_stacks, "captcha": captcha_info,
         "forms": dom.get("forms") or [], "controls": dom.get("controls") or [],
         "endpoints": candidates, "cookies": _cookie_names(dom.get("cookies") or ""),
+        "aria_snapshot": aria_snap or None,
         "console": console, "har": str(har_path) if har_path and har_path.is_file() else None,
         "captured_at": now_iso(),
     }

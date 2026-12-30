@@ -7,12 +7,20 @@
 | `mock` | yes, locally | none | Tests, mock site |
 | `voidash` | yes | session key (returned) | Fast disposable inbox |
 | `tigrmail` | yes | bearer API key | QA-grade disposable inbox (`POST /inboxes`) |
+| `mailpit` | yes (local) | none | Local QA/CI SMTP + REST (`http://127.0.0.1:8025`), replaces abandoned MailHog |
 | `cloudflare_temp_email` | yes | admin key (optional) | Self-hosted CF Worker temp mail |
 | `mailtm` | yes | auto account + bearer | Free public temp mail |
 | `mailgw` | yes | auto account + bearer | Second public pool (check availability; can fail TLS/network) |
 | `imap` | fixed or alias | login or XOAUTH2 | Gmail aliases, catch-all, Outlook/Yandex/custom domain |
 | `outlook_graph` | no, fixed address | refresh token | Outlook mailboxes via Graph |
 | `custom_http` | configurable | headers | Any temp-mail HTTP API |
+
+> **Outlook / Gmail Auth (late 2026):** Microsoft permanently retired IMAP/POP/EAS Basic Auth
+> and begins disabling SMTP AUTH Basic Auth by default in late January 2027 — always use
+> `outlook_graph` (OAuth 2.0 + rotated refresh token saved in encrypted SQLite).
+> Gmail requires 16-char App Passwords (with 2SV) or OAuth 2.0 XOAUTH2 (LSA is dead).
+> `extract_code()` normalizes NFKC + Arabic-Indic digits and matches EN/RU/ZH/JA/KO/AR labels;
+> `extract_link()` automatically unwraps SafeLinks and common redirect tracking URLs.
 
 `mail.provider` is required when an adapter has an `otp` step. Configure
 credentials in `.autoreg/config.yaml` with `${ENV}` references, not in the

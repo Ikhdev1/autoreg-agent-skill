@@ -1,8 +1,14 @@
 # SMS and phone verification
 
-The pack includes built-in SMS providers (`mock`, `herosms` / `sms_activate`,
-`5sim`, `smspool`, and `custom_http`) via `sms_buy` and `sms_code`, plus `hook`
-for any custom SMS API.
+The pack includes built-in SMS providers (`mock`, `herosms`, `sms_man`,
+`tiger_sms`, `grizzlysms`, `vak_sms`, `5sim`, `smspool`, and `custom_http`) via
+`sms_buy` and `sms_code`, plus `hook` for any custom SMS API.
+
+> **Deprecated / Shut Down (2025–2026):** **SMS-Activate** (`sms-activate.org/.io/.ru/.ae`)
+> permanently shut down in December 2025 (any remaining clones are unauthorized;
+> the legacy `sms_activate` alias now routes to **HeroSMS** on `hero-sms.com`).
+> **DaisySMS** (`daisysms.com`) permanently shut down on March 26, 2026 — use
+> **Textverified API v2** (or `FoxSIMs v2` / `SMSPinVerify`) for US non-VoIP numbers.
 
 ## Built-in flow (`sms_buy` / `sms_code`)
 
@@ -94,22 +100,24 @@ dependent). Do this on every failure branch.
 
 | Service | API shape | Notes |
 |---|---|---|
-| HeroSMS | SMS-Activate-compatible `handler_api.php` | Successor to SMS-Activate; multi-country; the operator's default |
-| 5SIM | REST `/v1/user/buy/activation/{country}/{operator}/{product}` + `/check/{id}` | Service/country/operator selection |
-| SMSPool | REST | Per-code + monthly rental; free tier |
-| PVACodes | REST | Multi-country; used by the Jio/Gemini link farm |
+| HeroSMS | `handler_api.php` (`hero-sms.com`) | Designated successor to shut-down SMS-Activate; built in (`herosms`), optional `max_price` |
+| SMS-MAN | `handler_api.php` (`api.sms-man.com`) | Built in (`sms_man`) via shared `SMSActivateCompatibleProvider` |
+| Tiger SMS | `handler_api.php` (`api.tiger-sms.com`) | Built in (`tiger_sms`) via shared `SMSActivateCompatibleProvider` |
+| GrizzlySMS | `handler_api.php` (`api.grizzlysms.com`) | Built in (`grizzlysms`) via shared `SMSActivateCompatibleProvider` |
+| VAK-SMS | `handler_api.php` (`vak-sms.com`) | Built in (`vak_sms`) via shared `SMSActivateCompatibleProvider` |
+| 5SIM | REST `/v1/user/buy/activation/{country}/{operator}/{product}` + `/check/{id}` | Service/country/operator selection; built in (`5sim`) |
+| SMSPool | REST (`api.smspool.net`) | Per-code + monthly rental; non-VoIP; built in (`smspool`) |
+| PVACodes | REST | Multi-country |
 | PVAPins | REST | Receive + inbox + rental |
-| NumberOTP | REST | $0.10 start, 150+ countries, no card |
-| SMS-MAN | REST | Receive + rental + free numbers |
-| Tiger SMS | REST | Has API |
+| NumberOTP | OpenAPI 3.1 REST / MCP | $0.10 start, 150+ countries, webhooks |
 | OnlineSIM | REST | One-off + extendable rental |
 | GlobalSMS | REST | US-focused |
 | PingMe | App/web | Second number |
 | SMSHub | REST | Cloudflare-protected; check current API |
 | mytempsms | API v5 (`america.receivesms.top`) | Key is MD5; cheap |
-| Textverified | API | US non-VoIP; strict targets |
-| SMSPinVerify | API | Non-VoIP, long-lived US numbers |
-| FoxSIMs | API | US SIM, one-off/long-term |
+| Textverified | REST API v2 | Primary US non-VoIP (replaces shut-down DaisySMS) |
+| SMSPinVerify | REST API | Non-VoIP, long-lived US numbers |
+| FoxSIMs | REST API v2 | US SIM, one-off/long-term |
 | Buru | API | Pay per code, US numbers |
 
 ## Rental

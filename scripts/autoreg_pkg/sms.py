@@ -210,19 +210,25 @@ class MockSmsProvider(SmsProvider):
         return float(val) if val is not None else None
 
 
-class HeroSmsProvider(SmsProvider):
-    """HeroSMS / SMS-Activate-compatible handler_api.php client."""
+class SMSActivateCompatibleProvider(SmsProvider):
+    """Parameterized handler_api.php client (HeroSMS, SMS-Man, Tiger, Grizzly, VAK).
 
-    name = "herosms"
+    Note: legacy SMS-Activate (`sms-activate.org/.io/.ru/.ae`) permanently shut
+    down in December 2025. Always point `base` at an active successor/clone.
+    """
+
+    name = "sms_activate_compat"
+    default_base = "https://hero-sms.com/stubs/handler_api.php"
 
     def __init__(self, cfg: dict[str, Any] | None = None):
         super().__init__(cfg)
-        self.base = str(self.cfg.get("base") or "https://hero-sms.com/stubs/handler_api.php").rstrip("/")
+        self.base = str(self.cfg.get("base") or self.default_base).rstrip("/")
         self.key = self.cfg.get("key") or self.cfg.get("api_key")
         if not self.key:
-            raise ConfigError("sms.herosms requires key")
+            raise ConfigError(f"sms.{self.name} requires key")
         self.default_service = str(self.cfg.get("service") or "ot")
         self.default_country = str(self.cfg.get("country") or "0")
+        self.max_price = self.cfg.get("max_price")
 
     def _call(self, **params: Any) -> str:
         query = {"api_key": self.key, **{k: v for k, v in params.items() if v is not None}}
@@ -238,12 +244,14 @@ class HeroSmsProvider(SmsProvider):
         }
         if operator or self.cfg.get("operator"):
             params["operator"] = operator or self.cfg.get("operator")
+        if self.max_price is not None:
+            params["maxPrice"] = self.max_price
         text = self._call(**params)
         if not text.startswith("ACCESS_NUMBER:"):
-            raise SmsError(f"herosms getNumber failed: {redact(text)}")
+            raise SmsError(f"{self.name} getNumber failed: {redact(text)}")
         parts = text.split(":", 2)
         if len(parts) != 3:
-            raise SmsError(f"herosms unexpected getNumber response: {redact(text)}")
+            raise SmsError(f"{self.name} unexpected getNumber response: {redact(text)}")
         return SmsOrder(id=parts[1].strip(), phone=_norm_phone(parts[2]), provider=self.name)
 
     def status(self, order: SmsOrder) -> tuple[str, str, str]:
@@ -255,7 +263,7 @@ class HeroSmsProvider(SmsProvider):
             return "wait", "", ""
         if text == "STATUS_CANCEL":
             return "cancel", "", ""
-        raise SmsError(f"herosms getStatus failed: {redact(text)}")
+        raise SmsError(f"{self.name} getStatus failed: {redact(text)}")
 
     def cancel(self, order: SmsOrder) -> None:
         self._call(action="setStatus", status=8, id=order.id)
@@ -267,7 +275,34 @@ class HeroSmsProvider(SmsProvider):
         text = self._call(action="getBalance")
         if text.startswith("ACCESS_BALANCE:"):
             return float(text.split(":", 1)[1].strip())
-        raise SmsError(f"herosms getBalance failed: {redact(text)}")
+        raise SmsError(f"{self.name} getBalance failed: {redact(text)}")
+
+
+class HeroSmsProvider(SMSActivateCompatibleProvider):
+    """HeroSMS (`hero-sms.com`), designated successor to shut-down SMS-Activate."""
+
+    name = "herosms"
+    default_base = "https://hero-sms.com/stubs/handler_api.php"
+
+
+class SmsManProvider(SMSActivateCompatibleProvider):
+    name = "sms_man"
+    default_base = "https://api.sms-man.com/stubs/handler_api.php"
+
+
+class TigerSmsProvider(SMSActivateCompatibleProvider):
+    name = "tiger_sms"
+    default_base = "https://api.tiger-sms.com/stubs/handler_api.php"
+
+
+class GrizzlySmsProvider(SMSActivateCompatibleProvider):
+    name = "grizzlysms"
+    default_base = "https://api.grizzlysms.com/stubs/handler_api.php"
+
+
+class VakSmsProvider(SMSActivateCompatibleProvider):
+    name = "vak_sms"
+    default_base = "https://vak-sms.com/stubs/handler_api.php"
 
 
 class FiveSimProvider(SmsProvider):
@@ -455,8 +490,16 @@ class CustomHttpSmsProvider(SmsProvider):
 SMS_PROVIDERS: dict[str, type[SmsProvider]] = {
     "mock": MockSmsProvider,
     "herosms": HeroSmsProvider,
-    "sms_activate": HeroSmsProvider,
+    "sms_activate": HeroSmsProvider,  # legacy alias; SMS-Activate shut down Dec 2025 -> HeroSMS
     "smsactivate": HeroSmsProvider,
+    "sms_man": SmsManProvider,
+    "smsman": SmsManProvider,
+    "tiger_sms": TigerSmsProvider,
+    "tigersms": TigerSmsProvider,
+    "grizzlysms": GrizzlySmsProvider,
+    "grizzly": GrizzlySmsProvider,
+    "vak_sms": VakSmsProvider,
+    "vaksms": VakSmsProvider,
     "5sim": FiveSimProvider,
     "fivesim": FiveSimProvider,
     "smspool": SmsPoolProvider,

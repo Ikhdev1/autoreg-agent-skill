@@ -12,6 +12,7 @@
 | `capsolver` | `key` | Turnstile (`AntiTurnstileTaskProxyLess`), hCaptcha, reCAPTCHA v2 & v3 |
 | `capmonster` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 & v3 |
 | `anticaptcha` | `key` | Turnstile, hCaptcha, reCAPTCHA v2 & v3 |
+| `createtask` | `base`, `key` | Any CapSolver/Anti-Captcha JSON clone (e.g. NoCaptchaAI, NextCaptcha, EzCaptcha, CapBypass) |
 | `local` | `base` | Theyka-compatible `createTask`/`getTask`, or `mode: 2captcha` |
 | `manual` | headed browser | Human solves; engine waits for the token |
 

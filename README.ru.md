@@ -17,14 +17,14 @@
 
 Autoreg превращает процесс регистрации на сервисе в многоразовый YAML-адаптер. Инструмент подходит для AI-агентов (**Claude Code**, **Cursor**, **Codex**, **Antigravity**) и QA-автоматизации: он объединяет работу через браузеры и HTTP, подтверждение по почте и SMS, постоянные профили, прокси и шифрованное хранение учётных данных в изолированном каталоге проекта.
 
-[Последний релиз (v1.1.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Скилл (`SKILL.md`)](SKILL.md) · [Справочник адаптеров](references/adapters.md) · [История изменений](CHANGELOG.md) · [Участие (Contributing)](CONTRIBUTING.md) · [Обсуждения](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
+[Последний релиз (v1.2.0)](https://github.com/Ikhdev1/autoreg-agent-skill/releases/latest) · [Скилл (`SKILL.md`)](SKILL.md) · [Справочник адаптеров](references/adapters.md) · [История изменений](CHANGELOG.md) · [Участие (Contributing)](CONTRIBUTING.md) · [Обсуждения](https://github.com/Ikhdev1/autoreg-agent-skill/discussions)
 
 ## Архитектура
 
 ```mermaid
 flowchart LR
   Agent["AI Agent / CLI / MCP"] --> Engine["Autoreg YAML Engine"]
-  Engine --> Browsers["Patchright · Camoufox · CloakBrowser · HTTP"]
+  Engine --> Browsers["Patchright · Camoucat · CloakBrowser · CDP · HTTP"]
   Engine --> Verify["Email OTP · SMS · CAPTCHA"]
   Engine --> Net["Proxy Pool · Profiles"]
   Browsers --> Store["Encrypted SQLite (Fernet) + Verify / Export"]
@@ -34,24 +34,24 @@ flowchart LR
 
 ## Чем Autoreg лучше самописных скриптов
 
-| Возможность | Обычный Playwright / скрипты | Autoreg (`v1.1.0`) |
+| Возможность | Обычный Playwright / скрипты | Autoreg (`v1.2.0`) |
 |---|---|---|
-| **Разведка и адаптеры** | Ручной разбор DOM и шаблонный код с нуля | `recon` сам находит auth-стек, sitekey и создаёт YAML (`--interactive`) |
-| **Движки и антидетект** | Один драйвер и ручная настройка отпечатков | `auto` / `patchright` / `camoufox` / `cloakbrowser` / `invisible` / `curl_cffi` HTTP |
-| **Почта и SMS OTP** | Отдельный код под каждый IMAP/API-сервис | 8 почтовых и 5 встроенных SMS-провайдеров с автоотменой при сбое |
-| **CAPTCHA и прокси** | Разрозненные ретраи; тихие падения прокси | 5 солверов + ручной/vision режим, circuit breaker, пул прокси и проверки |
+| **Разведка и адаптеры** | Ручной разбор DOM и шаблонный код с нуля | `recon` сам находит auth-стек, sitekey, ARIA-снапшот и создаёт YAML (`--interactive`) |
+| **Движки и антидетект** | Один драйвер и ручная настройка отпечатков | `auto` / `patchright` / `camoucat` (`camoufox`) / `cloakbrowser` / `invisible` / `cdp` / `curl_cffi` HTTP |
+| **Почта и SMS OTP** | Отдельный код под каждый IMAP/API-сервис | 9 почтовых (вкл. `mailpit`) и 9 встроенных SMS-провайдеров с автоотменой и `max_price` |
+| **CAPTCHA и прокси** | Разрозненные ретраи; HTTP-утечки IP прокси | 6 солверов (`+createtask`) + ручной/vision, circuit breaker, HTTPS-first пробы и `socks5h://` |
 | **Отложенная проверка** | Потеря контекста ящика между запусками | Двухфазный режим `pending` → `verify` восстанавливает зашифрованную сессию |
-| **Интеграция с агентами** | Отдельные обёртки под каждого агента | Нативный `SKILL.md` + stdio MCP-сервер без зависимостей (`scripts/autoreg_mcp.py`) |
+| **Интеграция с агентами** | Отдельные обёртки под каждого агента | `SKILL.md` (`agentskills.io`) + zero-dep stdio MCP (`2026-07-28`) + `server.json` |
 
 ## Возможности
 
 - **Анализ регистрации:** изучение форм, элементов управления, запросов и признаков защиты; формирование отчёта и заготовки YAML-адаптера.
-- **Работа через браузер и HTTP:** интерактивные сценарии на Patchright, Playwright, Camoufox или опциональных `cloakbrowser` и `invisible_playwright`; `curl_cffi` для протокольных сценариев.
-- **Подтверждение почты:** получение кодов и ссылок через Voidash, TigrMail, mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers или настраиваемый HTTP-провайдер (с автоматическими повторами при HTTP 429/5xx).
-- **Подтверждение по SMS:** встроенные шаги `sms_buy` / `sms_code` для HeroSMS (`sms_activate`), 5sim, SMSPool и `custom_http` с автоматической отменой заказа при ошибке сценария.
+- **Работа через браузер и HTTP:** интерактивные сценарии на Patchright, Playwright, **Camoucat** (преемник Camoufox с автоматическим fallback), опциональных `cloakbrowser` (`0.8.1+`), `invisible_playwright` (`79.x`), внешнем **`--engine cdp`** (`AUTOREG_CDP_URL` для Lightpanda/Obscura/Steel/удалённых API) и `curl_cffi` (`>=0.17.1`) для протокольных сценариев.
+- **Подтверждение почты:** получение кодов и ссылок через Voidash, TigrMail, Mailpit (локальная QA-замена MailHog), mail.tm, mail.gw, IMAP, Outlook Graph, Cloudflare Workers или настраиваемый HTTP-провайдер (NFKC + арабско-индийские/CJK OTP, разворот SafeLinks, повторы при HTTP 429/5xx).
+- **Подтверждение по SMS:** встроенные шаги `sms_buy` / `sms_code` для HeroSMS (`hero-sms.com`), `sms_man`, `tiger_sms`, `grizzlysms`, `vak_sms`, 5sim, SMSPool и `custom_http` с поддержкой `max_price` и автоотменой заказа при сбое. *(SMS-Activate и DaisySMS закрылись.)*
 - **Постоянный контекст аккаунта:** отдельный профиль браузера, ящик и назначенный прокси для каждого аккаунта; повторное использование этого контекста при повторных попытках.
 - **Отложенное подтверждение:** сохранение аккаунта со статусом `pending`, затем восстановление его зашифрованной почтовой сессии в отдельном процессе `verify` без пропуска писем, пришедших между запусками.
-- **Интеграции CAPTCHA:** подключение 2captcha, YesCaptcha, CapSolver, CapMonster Cloud, Anti-Captcha, локальных сервисов или ручного прохождения в браузерном и протокольном режимах. Vision и распознавание речи используют отдельно настроенные API моделей.
+- **Интеграции CAPTCHA:** подключение 2captcha, YesCaptcha, CapSolver, CapMonster Cloud, Anti-Captcha, универсального `createtask` (NoCaptchaAI / NextCaptcha / EzCaptcha / CapBypass), локальных сервисов или ручного прохождения в браузерном и протокольном режимах. Vision и распознавание речи используют отдельно настроенные API моделей.
 - **Инструменты взаимодействия:** действия по селекторам, ввод с нативными событиями, раздельные поля OTP, управление мышью через CDP и клики по скриншоту.
 - **Шифрованное хранение:** защита паролей, учётных данных прокси и почтовых сессий с помощью Fernet в SQLite; экспорт аккаунтов в JSON, CSV или JSONL.
 - **Диагностика:** проверка окружения, журнал выполнения, снимки состояния при сбоях, проверка согласованности отпечатка браузера и локальный сервер для сквозных тестов.
@@ -72,14 +72,14 @@ python -m patchright install chromium
 
 ### Установка из ZIP релиза
 
-Скачайте `autoreg-agent-skill-1.1.0.zip` из [релиза v1.1.0](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.1.0). В архиве находится корневая папка `autoreg/`. Распакуйте её в каталог скиллов вашего агента, например `~/.agents/skills/`.
+Скачайте `autoreg-agent-skill-1.2.0.zip` из [релиза v1.2.0](https://github.com/Ikhdev1/autoreg-agent-skill/releases/tag/v1.2.0). В архиве находится корневая папка `autoreg/`. Распакуйте её в каталог скиллов вашего агента, например `~/.agents/skills/`.
 
 Затем установите Python-зависимости и выбранный браузер командами выше. В релизе также находится `SHA256SUMS.txt` для проверки контрольной суммы архива.
 
 Для Windows PowerShell:
 
 ```powershell
-Expand-Archive .\autoreg-agent-skill-1.1.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
+Expand-Archive .\autoreg-agent-skill-1.2.0.zip -DestinationPath "$env:USERPROFILE\.agents\skills"
 python -m pip install -r "$env:USERPROFILE\.agents\skills\autoreg\requirements.txt"
 python -m patchright install chromium
 ```
@@ -88,19 +88,15 @@ python -m patchright install chromium
 
 ### Дополнительные движки
 
-`cloakbrowser` и `invisible_playwright` устанавливаются отдельно:
+`camoucat` (преемник `camoufox`), `cloakbrowser` и `invisible_playwright` устанавливаются отдельно во избежание конфликтов зависимостей:
 
 ```bash
+python -m pip install "camoucat[geoip]" && python -m camoucat fetch
 python -m pip install cloakbrowser
-python -m pip install invisible-playwright
-python -m invisible_playwright fetch
+python -m pip install invisible-playwright && python -m invisible_playwright fetch
 ```
 
-Выберите их явно через `--engine cloakbrowser` или `--engine invisible`. В обычном режиме `auto` приоритет отдаётся Patchright; адаптеры с `stealth: true` предпочитают Camoufox, если он доступен (далее `cloakbrowser`, `invisible`, `patchright`, `playwright`). Для Camoufox необходимо отдельно скачать браузер:
-
-```bash
-python -m camoufox fetch
-```
+Выберите их явно через `--engine camoucat`, `--engine cloakbrowser`, `--engine invisible` или `--engine cdp` (`AUTOREG_CDP_URL=ws://127.0.0.1:9222`). В обычном режиме `auto` приоритет отдаётся Patchright; адаптеры с `stealth: true` предпочитают `camoucat` / `camoufox`, если он доступен (далее `cloakbrowser`, `invisible`, `patchright`, `playwright`).
 
 ## Быстрый старт
 
@@ -191,7 +187,7 @@ autoreg/
 
 ## Проверка работы
 
-Подтверждённый набор проверок — **70 модульных и 12 сквозных тестов** (плюс 2 E2E-теста для Camoufox при наличии скачанного браузера; всего 14 E2E-тестов). Сквозные проверки используют встроенный локальный тестовый сервис: регистрация через браузер, протокольные сценарии, условия `when`/`unless` и `wait_any`, встроенные шаги SMS и CAPTCHA, отложенное подтверждение через ящик с токеном доступа, recon, действия ввода и тестовые сценарии vision-интеграции.
+Подтверждённый набор проверок — **78 модульных и 12 сквозных тестов** (плюс 2 E2E-теста для Camoucat/Camoufox при наличии скачанного браузера; всего 14 E2E-тестов). Сквозные проверки используют встроенный локальный тестовый сервис: регистрация через браузер, протокольные сценарии, условия `when`/`unless` и `wait_any`, встроенные шаги SMS и CAPTCHA, отложенное подтверждение через ящик с токеном доступа, recon, действия ввода и тестовые сценарии vision-интеграции.
 
 ```bash
 cd ~/.agents/skills/autoreg

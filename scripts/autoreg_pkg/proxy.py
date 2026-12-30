@@ -51,8 +51,19 @@ class Proxy:
             out["password"] = self.password
         return out
 
+    @property
+    def remote_dns_url(self) -> str:
+        """Use socks5h:// for HTTP clients so DNS resolves through the proxy."""
+        scheme = "socks5h" if self.scheme == "socks5" else self.scheme
+        if self.username:
+            cred = quote(self.username, safe="")
+            if self.password:
+                cred += ":" + quote(self.password, safe="")
+            return f"{scheme}://{cred}@{self.host}:{self.port}"
+        return f"{scheme}://{self.host}:{self.port}"
+
     def requests(self) -> dict[str, str]:
-        url = self.authenticated_url
+        url = self.remote_dns_url
         return {"http": url, "https": url}
 
     def safe(self) -> str:
@@ -149,10 +160,37 @@ def _probe_ipwho(proxy: Proxy | None, timeout: float) -> dict[str, Any]:
     }
 
 
+def _probe_ipinfo_lite(proxy: Proxy | None, timeout: float) -> dict[str, Any]:
+    import os
+    token = os.getenv("IPINFO_TOKEN", "").strip()
+    if not token:
+        raise ProxyError("IPINFO_TOKEN not set")
+    response = requests.get(
+        f"https://api.ipinfo.io/lite/me",
+        params={"token": token},
+        proxies=requests_proxies(proxy),
+        timeout=timeout,
+    )
+    response.raise_for_status()
+    data = response.json()
+    return {
+        "ip": data.get("ip"),
+        "country": data.get("country"),
+        "country_code": data.get("country_code"),
+        "region": None,
+        "city": None,
+        "timezone": None,
+        "isp": data.get("as_name"),
+        "org": data.get("as_domain"),
+        "as": data.get("asn"),
+        "proxy": proxy.safe() if proxy else "direct",
+    }
+
+
 def probe(proxy: Proxy | None, *, timeout: float = 12.0) -> dict[str, Any]:
-    """Return exit IP geo.  Raises ProxyError with a redacted message."""
+    """Return exit IP geo (HTTPS-first to avoid plaintext proxy-IP leakage)."""
     last: Exception | None = None
-    for fn in (_probe_ip_api, _probe_ipwho):
+    for fn in (_probe_ipwho, _probe_ipinfo_lite, _probe_ip_api):
         try:
             return fn(proxy, timeout)
         except Exception as exc:

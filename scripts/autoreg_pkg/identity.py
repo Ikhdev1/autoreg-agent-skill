@@ -293,16 +293,24 @@ def _restore_camoufox_fingerprint(cached: dict[str, Any], backend: Any) -> Any:
 def camoufox_fingerprint(profile: dict[str, Any]) -> Any:
     """Reuse a saved identity in the representation the installed launcher needs.
 
-    The JSON-safe camoufox_fp persists across processes. camoufox_fp_obj only
-    caches the live dict or BrowserForge dataclass and is never serialised.
+    Prefers `camoucat.fingerprints` (rebranded successor) and falls back to
+    legacy `camoufox.fingerprints`. The JSON-safe camoufox_fp persists across
+    processes. camoufox_fp_obj only caches the live dict or BrowserForge
+    dataclass and is never serialised.
     """
     cached_obj = profile.get("camoufox_fp_obj")
     if cached_obj is not None:
         return cached_obj
-    try:
-        backend = import_module("camoufox.fingerprints")
-    except Exception as exc:  # pragma: no cover - optional dependency
-        raise ConfigError("camoufox is not installed; use --engine patchright") from exc
+    backend = None
+    last_exc: Exception | None = None
+    for mod_name in ("camoucat.fingerprints", "camoufox.fingerprints"):
+        try:
+            backend = import_module(mod_name)
+            break
+        except Exception as exc:  # pragma: no cover - optional dependency
+            last_exc = exc
+    if backend is None:
+        raise ConfigError("camoucat/camoufox is not installed; use --engine patchright") from last_exc
     cached = profile.get("camoufox_fp")
     if cached is not None:
         fingerprint = _restore_camoufox_fingerprint(cached, backend)
@@ -370,6 +378,7 @@ def chromium_args(profile: dict[str, Any], *, proxy: bool) -> list[str]:
         args += [
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+            "--disable-quic",
         ]
     return args
 

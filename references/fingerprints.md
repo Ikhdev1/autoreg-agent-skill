@@ -4,20 +4,23 @@ The pack never invents a new identity per request. One account gets one profile;
 the profile is stored as JSON and the browser's persistent `user_data_dir`
 keeps cookies and storage across runs.
 
-## Engine matrix (updated Dec 2026)
+## Engine matrix (updated Dec 31, 2026)
 
 | Engine | Rendering | Fingerprint control | `add_init_script` | Best use |
 |---|---|---|---|---|
-| `camoufox` | Firefox 156–159 / Gecko (`fpgen`) | Full generated fingerprint: UA, platform, screen, WebGL, fonts, voices, media devices, canvas/audio noise seeds, WebRTC | Not needed | Turnstile, Cloudflare, fingerprint-sensitive |
-| `cloakbrowser` | Patched Chromium | Persistent `.cloakbrowser-seed`, optional humanize/geoip | Not needed | Patched Chromium stealth without manual overrides |
-| `invisible` | Firefox / `invisible_playwright` | Full fingerprint engine (C++), humanized input, `profile_dir` persistence | Not needed | Strongest Gecko stealth (`--engine invisible`) |
-| `patchright` | Chromium 153+ | Real native values + Playwright context options: locale, timezone, screen size, DPR, proxy, persistent profile | **Ignored by design** | General JS signup, no heavy bot defense |
-| `playwright` | Chromium (cached build) | Context options + init-script overrides (platform, hardware, screen avail, WebGL) | Works | When you explicitly need an override; easiest to detect |
+| `camoucat` / `camoufox` | Firefox / Gecko (`camoucat 0.5.13+`, fallback `camoufox`) | Full generated fingerprint: UA, platform, screen, WebGL, fonts, voices, media devices, canvas/audio noise seeds, WebRTC | Not needed | Turnstile, Cloudflare, fingerprint-sensitive |
+| `cloakbrowser` | Patched Chromium 159 (`0.8.1`) | Persistent `.cloakbrowser-seed`, `geoip=True` on proxy, `--window-size`, optional humanize | Not needed | Patched Chromium stealth without manual overrides |
+| `invisible` | Firefox 159 / `invisible_playwright 79.67+` | C++ fingerprint engine, humanized input, `profile_dir` persistence | Not needed | Strongest Gecko stealth (`--engine invisible`) |
+| `patchright` | Chromium (`1.66.1`) | Real native values + Playwright context options: locale, timezone, screen size, DPR, proxy, persistent profile | **Ignored by design** | General JS signup, no heavy bot defense |
+| `playwright` | Chromium (`1.66.1`) | Context options + init-script overrides (platform, hardware, screen avail, WebGL) | Works | When you explicitly need an override; easiest to detect |
+| `cdp` | External/remote CDP (`AUTOREG_CDP_URL`) | Delegated to target browser (Lightpanda, Obscura, Steel, Browserless, AliasMode, DonutBrowser, etc.) | Depends on host | Lightweight, remote, or GUI anti-detect browsers |
 
-`--engine auto` picks Camoufox when `stealth: true` (falling back to
-`cloakbrowser`, `invisible`, `patchright`, `playwright`), otherwise Patchright.
-Note: `camoufox` 0.5.9 expects `playwright < 1.63` as a peer dependency; keep
-that pin if you run Camoufox alongside Playwright.
+`--engine auto` picks `camoucat` (falling back to `camoufox`, `cloakbrowser`,
+`invisible`, `patchright`, `playwright`) when `stealth: true`, otherwise Patchright.
+**Peer constraints:** `camoucat 0.5.13` (`camoucore 0.10/0.11`) requires `Python >=3.11`
+and `playwright < 1.63`; `cloakbrowser 0.8.1` requires `playwright >=1.53,<1.66` and
+removed the `viewport` kwarg (autoreg now uses `--window-size=W,H`);
+`invisible-playwright 79.67+` requires `Python >=3.11` and rejects non-Windows IANA timezones.
 
 ## 2026 field notes from the source farms
 

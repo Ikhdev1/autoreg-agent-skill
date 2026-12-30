@@ -1,15 +1,22 @@
 # Python 3.10+ (tested on 3.12 / 3.13)
-# Note: camoufox 0.5.9 expects playwright < 1.63; pin playwright<1.63 if using Camoufox.
+# Security-patched core floors (Dec 2026):
+# - curl_cffi>=0.17.1 (CVE-2026-33752 fix, Brotli 1.2.1, Chrome 154 / Firefox 160)
+# - cryptography>=51.0.1 (skips broken 51.0.0 Fernet/MultiFernet regression; OpenSSL 4.1.1)
+# - PyYAML>=6.0.5 (CVE-2026-142207 fix)
+#
+# Peer constraints if mixing optional stealth engines in one venv:
+# - camoucat 0.5.13 (camoucore 0.10/0.11): Python >=3.11 and playwright<1.63
+# - cloakbrowser 0.8.1: playwright>=1.53,<1.66
+# - invisible-playwright 79.67.0: Python >=3.11
 playwright>=1.60,<1.67
 patchright>=1.63
-camoufox>=0.5
-curl_cffi>=0.16
-PyYAML>=6.0
-cryptography>=45
-requests>=2.32
+curl_cffi>=0.17.1
+PyYAML>=6.0.5
+cryptography>=51.0.1
+requests>=2.34.2
 
-# Optional stealth engines (not required by default):
-# cloakbrowser>=0.8         # patched Chromium; downloads ~562 MB binary on first launch
-# invisible-playwright>=0.63 # C++ Firefox fingerprint engine (run: python -m invisible_playwright fetch)
-# nodriver>=0.50            # system Chrome over direct CDP (external async usage)
-# zendriver>=0.20           # async nodriver fork (external async usage)
+# Optional stealth engines (install separately as needed):
+# camoucat>=0.5.13             # successor to camoufox (run: python -m camoucat fetch)
+# cloakbrowser>=0.8.1          # patched Chromium 159 (no viewport kwarg; uses --window-size)
+# invisible-playwright>=79.67.0 # C++ Firefox 159 engine (run: python -m invisible_playwright fetch)
+# zendriver>=0.20.1            # active nodriver fork (external async CDP usage)

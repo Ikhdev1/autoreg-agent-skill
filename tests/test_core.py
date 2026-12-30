@@ -915,7 +915,7 @@ class MailAndProxyUpgradeTest(unittest.TestCase):
         self.assertTrue(box.address.endswith("@live.test"))
 
     def test_proxy_probe_falls_back_to_ipwho(self):
-        from autoreg_pkg.proxy import probe
+        from autoreg_pkg.proxy import parse_proxy, probe
         ipwho_resp = mock.Mock(status_code=200)
         ipwho_resp.raise_for_status = mock.Mock()
         ipwho_resp.json.return_value = {
@@ -924,11 +924,30 @@ class MailAndProxyUpgradeTest(unittest.TestCase):
             "timezone": {"id": "Europe/Berlin"},
             "connection": {"isp": "ISP", "org": "ORG", "asn": 12345},
         }
-        with mock.patch("requests.get", side_effect=[requests.Timeout("timeout"), ipwho_resp]):
+        # HTTPS-first: ipwho.is is tried first (no plaintext ip-api.com leak).
+        with mock.patch("requests.get", return_value=ipwho_resp) as get_mock:
             geo = probe(None)
+        self.assertTrue(get_mock.call_args[0][0].startswith("https://ipwho.is"))
         self.assertEqual(geo["country_code"], "DE")
         self.assertEqual(geo["timezone"], "Europe/Berlin")
         self.assertEqual(geo["as"], "AS12345")
+
+        # socks5:// uses socks5h:// for remote DNS in HTTP clients.
+        px = parse_proxy("socks5://u:p@1.2.3.4:1080")
+        self.assertTrue(px.requests()["https"].startswith("socks5h://"))
+
+        # Falls back to ip-api only when HTTPS probes fail.
+        ipapi_resp = mock.Mock(status_code=200)
+        ipapi_resp.raise_for_status = mock.Mock()
+        ipapi_resp.json.return_value = {
+            "status": "success", "query": "5.6.7.8", "country": "Poland",
+            "countryCode": "PL", "regionName": "MZ", "city": "Warsaw",
+            "timezone": "Europe/Warsaw", "isp": "ISP", "org": "ORG", "as": "AS99",
+        }
+        with mock.patch("requests.get", side_effect=[requests.Timeout("t"), ipapi_resp]), \
+                mock.patch.dict("os.environ", {"IPINFO_TOKEN": ""}):
+            geo2 = probe(None)
+        self.assertEqual(geo2["country_code"], "PL")
 
     def test_redact_url_credentials(self):
         from autoreg_pkg.util import redact
@@ -1319,6 +1338,139 @@ class Top1UpgradesTest(unittest.TestCase):
                 summary = run_batch(settings, ap, count=1, dry_run=True)
             self.assertEqual(summary.results[0]["engine"], "auto")
             self.assertEqual(summary.results[0]["mode"], "protocol")
+
+
+class V120UpgradeTest(unittest.TestCase):
+    def test_camoucat_preferred_and_binary_candidates(self):
+        from autoreg_pkg import browser
+        with mock.patch.object(browser.importlib.util, "find_spec",
+                               side_effect=lambda name: object() if name == "camoucat" else None):
+            self.assertEqual(browser._find_camou_package(), "camoucat")
+        root = Path("/tmp/camoucat-root")
+        with mock.patch.object(browser.sys, "platform", "linux"):
+            cands = [str(p).replace("\\", "/") for p in browser._camoufox_binary_candidates(root)]
+            self.assertTrue(any(p.endswith("/camoucat") for p in cands))
+            self.assertTrue(any(p.endswith("/camoufox") for p in cands))
+
+    def test_cloakbrowser_no_viewport_and_geoip(self):
+        from autoreg_pkg import browser
+        from autoreg_pkg.identity import make_profile
+        from autoreg_pkg.proxy import parse_proxy
+        captured = {}
+        fake_cloak = types.SimpleNamespace(
+            launch_persistent_context=lambda **kw: captured.update(kw) or mock.Mock(),
+        )
+        profile = make_profile("cloak-v120", os_name="windows", engine="cloakbrowser")
+        px = parse_proxy("http://u:p@1.2.3.4:8080")
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(browser, "resolve_engine", return_value="cloakbrowser"), \
+                mock.patch.dict("sys.modules", {"cloakbrowser": fake_cloak}):
+            sess = browser.BrowserSession(profile=profile, profile_dir=Path(tmp), proxy=px, engine="cloakbrowser")
+            sess._start_cloakbrowser()
+        self.assertNotIn("viewport", captured)
+        self.assertTrue(captured.get("geoip"))
+        self.assertTrue(any(a.startswith("--window-size=") for a in captured.get("args", [])))
+
+    def test_invisible_omits_timezone_when_proxied_without_geo(self):
+        from autoreg_pkg import browser
+        from autoreg_pkg.identity import make_profile
+        from autoreg_pkg.proxy import parse_proxy
+        captured = {}
+
+        class FakeInv:
+            def __init__(self, **kw):
+                captured.update(kw)
+
+            def __enter__(self):
+                return mock.Mock()
+
+        profile = make_profile("inv-v120", os_name="windows", engine="invisible")
+        px = parse_proxy("http://1.2.3.4:8080")
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(browser, "resolve_engine", return_value="invisible"), \
+                mock.patch.dict("sys.modules", {"invisible_playwright": types.SimpleNamespace(InvisiblePlaywright=FakeInv)}):
+            sess = browser.BrowserSession(profile=profile, profile_dir=Path(tmp), proxy=px, engine="invisible")
+            sess._start_invisible()
+        self.assertNotIn("timezone", captured)
+
+    def test_cdp_engine_available(self):
+        from autoreg_pkg import browser
+        with mock.patch.dict("os.environ", {"AUTOREG_CDP_URL": ""}), \
+                mock.patch.object(browser.importlib.util, "find_spec", return_value=object()):
+            ok, _ = browser.engine_available("cdp")
+            self.assertFalse(ok)
+        with mock.patch.dict("os.environ", {"AUTOREG_CDP_URL": "ws://127.0.0.1:9222"}), \
+                mock.patch.object(browser.importlib.util, "find_spec", return_value=object()):
+            ok, detail = browser.engine_available("cdp")
+            self.assertTrue(ok)
+            self.assertIn("9222", detail)
+
+    def test_sms_compat_providers_and_max_price(self):
+        from autoreg_pkg.sms import SMS_PROVIDERS, SmsManProvider
+        for name in ("herosms", "sms_man", "tiger_sms", "grizzlysms", "vak_sms"):
+            self.assertIn(name, SMS_PROVIDERS)
+        captured = {}
+
+        def fake_req(method, url, params=None, **kw):
+            captured["url"] = url
+            captured["params"] = params
+            return "ACCESS_NUMBER:99:15551230000"
+
+        p = SmsManProvider({"key": "k", "max_price": 0.5})
+        with mock.patch("autoreg_pkg.sms._sms_request", side_effect=fake_req):
+            order = p.buy()
+        self.assertEqual(order.id, "99")
+        self.assertIn("api.sms-man.com", captured["url"])
+        self.assertEqual(captured["params"]["maxPrice"], 0.5)
+
+    def test_multilingual_otp_url_unwrap_and_mailpit(self):
+        from autoreg_pkg.mail import MailpitProvider, extract_code, extract_link
+        self.assertEqual(extract_code("您的验证码是482910")[0], "482910")
+        self.assertEqual(extract_code("رمز التحقق: ٤٨٢٩١٠")[0], "482910")
+        wrapped = "https://eur01.safelinks.protection.outlook.com/?url=https%3A%2F%2Fapp.test%2Fverify%3Ft%3Dabc&data=1"
+        self.assertEqual(extract_link(wrapped, r"https://[^\s]+"), "https://app.test/verify?t=abc")
+        mp = MailpitProvider({"domain": "qa.local"})
+        box = mp.create()
+        self.assertTrue(box.address.endswith("@qa.local"))
+        with mock.patch("autoreg_pkg.mail._http_json", side_effect=[
+            {"messages": [{"ID": "m1", "Subject": "Verify"}]},
+            {"ID": "m1", "From": {"Address": "noreply@qa.local"}, "Subject": "Verify", "Text": "Code: 918273"},
+        ]):
+            msgs = mp.messages(box)
+        self.assertEqual(len(msgs), 1)
+        self.assertIn("918273", msgs[0].body)
+
+    def test_generic_createtask_and_recon_2026_signatures(self):
+        from autoreg_pkg.captcha import CaptchaSpec, GenericCreateTask
+        from autoreg_pkg.recon import _detect_auth_stacks, _detect_protection
+        with self.assertRaises(ConfigError):
+            GenericCreateTask(CaptchaSpec(provider="createtask", extra={"key": "k"}))
+        solver = GenericCreateTask(CaptchaSpec(provider="createtask", base="https://s.test", extra={"key": "k"}))
+        self.assertEqual(solver.base, "https://s.test")
+        prots = _detect_protection([{"url": "https://challenges.cloudflare-cn.com/x"}], {"scripts": ["gt4.js", "altcha.min.js"], "iframes": [], "html": ""})
+        self.assertIn("cloudflare_turnstile_cn", prots)
+        self.assertIn("geetest_v4", prots)
+        self.assertIn("altcha", prots)
+        stacks = _detect_auth_stacks([{"url": "https://app.test/api/auth/sign-up"}], {"scripts": ["better-auth", "workos.com"], "iframes": [], "html": ""})
+        self.assertIn("better_auth", stacks)
+        self.assertIn("workos", stacks)
+
+    def test_mcp_2026_negotiation_and_structured_content(self):
+        import autoreg_mcp
+        init_res = autoreg_mcp.handle_request({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2026-07-28"},
+        })
+        self.assertEqual(init_res["result"]["protocolVersion"], "2026-07-28")
+        self.assertEqual(init_res["result"]["serverInfo"]["version"], "1.2.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            res = autoreg_mcp.handle_request({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "autoreg_doctor", "arguments": {"home": tmp}},
+            })
+            self.assertFalse(res["result"]["isError"])
+            self.assertIn("structuredContent", res["result"])
+            self.assertEqual(res["result"]["structuredContent"]["version"], "1.2.0")
 
 
 if __name__ == "__main__":

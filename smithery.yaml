@@ -1,0 +1,16 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      AUTOREG_PROXY:
+        type: string
+        description: Optional default proxy URL (http/https/socks5/socks5h).
+      AUTOREG_CDP_URL:
+        type: string
+        description: Optional remote/local CDP WebSocket URL for --engine cdp.
+  commandFunction: |
+    () => ({
+      command: "python",
+      args: ["scripts/autoreg_mcp.py"]
+    })

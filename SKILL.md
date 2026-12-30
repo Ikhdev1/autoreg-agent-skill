@@ -10,6 +10,12 @@ description: >
   flow into a repeatable script — even if they do not say "autoreg". Also use it
   for QA/test-account provisioning and for debugging an existing registration
   adapter.
+license: MIT
+compatibility: Python 3.10+ (3.11+ for camoucat/invisible-playwright); Patchright, Playwright, Camoucat/Camoufox, CloakBrowser, CDP, or curl_cffi HTTP; zero-dep stdio MCP server.
+metadata:
+  author: Ikhdev1
+  version: "1.2.0"
+  repository: https://github.com/Ikhdev1/autoreg-agent-skill
 ---
 
 # autoreg

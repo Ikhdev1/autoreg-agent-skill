@@ -27,12 +27,14 @@ from autoreg_pkg.runner import run_batch  # noqa: E402
 from autoreg_pkg.store import Store  # noqa: E402
 from autoreg_pkg.util import ConfigError, friendly_exc  # noqa: E402
 
-PROTOCOL_VERSION = "2024-11-05"
+PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_PROTOCOLS = ("2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05")
 
 TOOLS: list[dict[str, Any]] = [
     {
         "name": "autoreg_doctor",
         "description": "Check autoreg environment, browser engines, store, and optional solver/exit balances.",
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -72,6 +74,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autoreg_adapters_validate",
         "description": "Validate one adapter YAML file or all bundled/project adapters.",
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -122,6 +125,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "autoreg_accounts",
         "description": "Inspect accounts (list/show), run history (runs), or aggregate stats (never returns secrets).",
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -284,11 +288,13 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "initialize":
+        requested = str(params.get("protocolVersion") or "")
+        negotiated = requested if requested in SUPPORTED_PROTOCOLS else PROTOCOL_VERSION
         return {
             "jsonrpc": "2.0",
             "id": req_id,
             "result": {
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": negotiated,
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "autoreg", "version": __version__},
             },
@@ -300,14 +306,13 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
         arguments = params.get("arguments") or {}
         try:
             data = _call_tool(tool_name, arguments)
-            return {
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2, default=str)}],
-                    "isError": False,
-                },
+            result: dict[str, Any] = {
+                "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, indent=2, default=str)}],
+                "isError": False,
             }
+            if isinstance(data, dict):
+                result["structuredContent"] = data
+            return {"jsonrpc": "2.0", "id": req_id, "result": result}
         except Exception as exc:
             return {
                 "jsonrpc": "2.0",

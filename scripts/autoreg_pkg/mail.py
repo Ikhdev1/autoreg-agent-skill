@@ -161,6 +161,10 @@ class CodeResult:
 # code extraction
 # --------------------------------------------------------------------------
 
+_ARABIC_DIGITS = str.maketrans(
+    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
+    "01234567890123456789",
+)
 _SPACED_6 = re.compile(r"(?<!\d)(\d{3})[ \-](\d{3})(?!\d)")
 _ISO_TS = re.compile(
     r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?")
@@ -168,8 +172,9 @@ _DATE = re.compile(r"(?<!\d)\d{4}[-/.]\d{1,2}[-/.]\d{1,2}(?!\d)")
 _TAG_CODE = re.compile(r">\s*([A-Za-z0-9]{4,12})\s*<")
 _LABELED = re.compile(
     r"(?i)(?:\b(?:code|otp|verification(?:\s+code)?|verify|passcode|pin|token)\b"
-    r"|(?<![A-Za-zА-Яа-яЁё])(?:код(?:\s+подтверждения)?|подтверждения|пароль)(?![A-Za-zА-Яа-яЁё]))"
-    r"[^\n]{0,40}?\b(?=[A-Za-z0-9]*\d)([A-Za-z0-9]{4,12})\b")
+    r"|(?<![A-Za-zА-Яа-яЁё])(?:код(?:\s+подтверждения)?|подтверждения|пароль)(?![A-Za-zА-Яа-яЁё])"
+    r"|验证码|驗證碼|認証コード|確認コード|인증번호|رمز\s*التحقق|كود)"
+    r"[^\n]{0,40}?(?<![A-Za-z0-9])(?=[A-Za-z0-9]*\d)([A-Za-z0-9]{4,12})(?![A-Za-z0-9])")
 # A bare 6-digit number is the common OTP length.  No broad 4-8 digit fallback:
 # it happily matches years and order ids.
 _ANCHORED_6 = re.compile(r"(?<!\d)(\d{6})(?!\d)")
@@ -216,7 +221,7 @@ def extract_code(text: str, pattern: str | None = None,
             return candidate, "html_tag"
 
     clean = html_to_text(text) if "<" in text and ">" in text else text
-    clean = unicodedata.normalize("NFKC", clean)
+    clean = unicodedata.normalize("NFKC", clean).translate(_ARABIC_DIGITS)
     clean = _ISO_TS.sub(" ", clean)
     clean = _DATE.sub(" ", clean)
     clean = _SPACED_6.sub(r"\1\2", clean)
@@ -240,6 +245,30 @@ def extract_code(text: str, pattern: str | None = None,
     return None, "none"
 
 
+def unwrap_tracking_url(url: str, *, max_hops: int = 3) -> str:
+    """Unwrap SafeLinks / common redirect tracking wrappers to the target URL."""
+    from urllib.parse import parse_qs, unquote, urlparse
+    cur = url
+    for _ in range(max_hops):
+        parsed = urlparse(cur)
+        qs = parse_qs(parsed.query)
+        target = None
+        if "safelinks.protection.outlook.com" in parsed.netloc.lower() and qs.get("url"):
+            target = qs["url"][0]
+        elif any(k in qs for k in ("redirect", "redirect_url", "target_url")):
+            for k in ("redirect", "redirect_url", "target_url"):
+                if qs.get(k) and qs[k][0].startswith(("http://", "https://")):
+                    target = qs[k][0]
+                    break
+        if not target:
+            break
+        nxt = unquote(target)
+        if nxt == cur or not nxt.startswith(("http://", "https://")):
+            break
+        cur = nxt
+    return cur
+
+
 def extract_link(text: str, pattern: str | None = None) -> str | None:
     if not text or not pattern:
         return None
@@ -247,7 +276,8 @@ def extract_link(text: str, pattern: str | None = None) -> str | None:
     m = re.search(pattern, clean, re.I)
     if not m:
         return None
-    return m.group(1) if m.groups() else m.group(0)
+    raw = m.group(1) if m.groups() else m.group(0)
+    return unwrap_tracking_url(raw) if raw.startswith(("http://", "https://")) else raw
 
 
 def _norm(value: str) -> str:
@@ -1012,6 +1042,50 @@ class TigrMailProvider(MailProvider):
 
 
 # --------------------------------------------------------------------------
+# Mailpit (local QA/CI SMTP + REST API server, replacement for MailHog)
+# --------------------------------------------------------------------------
+
+class MailpitProvider(MailProvider):
+    name = "mailpit"
+
+    def __init__(self, cfg: dict[str, Any] | None = None):
+        super().__init__(cfg)
+        self.base = str(self.cfg.get("base") or "http://127.0.0.1:8025").rstrip("/")
+        self.domain = str(self.cfg.get("domain") or "mailpit.local")
+
+    def create(self) -> Mailbox:
+        import secrets as _secrets
+        addr = self.cfg.get("address") or f"qa-{_secrets.token_hex(4)}@{self.domain}"
+        return Mailbox(address=str(addr), token=None, meta={"base": self.base})
+
+    def messages(self, box: Mailbox) -> list[Message]:
+        base = box.meta.get("base", self.base)
+        data = _http_json("GET", f"{base}/api/v1/messages", params={"query": f"to:{box.address}", "limit": "25"})
+        items = (data or {}).get("messages") or []
+        out: list[Message] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("ID") or item.get("id") or "")
+            if not mid:
+                continue
+            detail = _http_json("GET", f"{base}/api/v1/message/{mid}") or {}
+            sender_obj = detail.get("From") or item.get("From") or {}
+            sender = sender_obj.get("Address", "") if isinstance(sender_obj, dict) else str(sender_obj)
+            body = str(detail.get("HTML") or detail.get("Text") or item.get("Snippet") or "")
+            out.append(Message(
+                id=mid,
+                sender=sender,
+                subject=str(detail.get("Subject") or item.get("Subject") or ""),
+                body=body,
+                received_at=_norm_ts(detail.get("Date") or item.get("Created")),
+                to=box.address,
+                raw={"id": mid},
+            ))
+        return out
+
+
+# --------------------------------------------------------------------------
 # custom HTTP provider (declarative; good for adding a new temp-mail API)
 # --------------------------------------------------------------------------
 
@@ -1111,6 +1185,7 @@ PROVIDERS: dict[str, type[MailProvider]] = {
     "mail.gw": MailGWProvider,
     "voidash": VoidashProvider,
     "tigrmail": TigrMailProvider,
+    "mailpit": MailpitProvider,
     "imap": ImapProvider,
     "outlook_graph": OutlookGraphProvider,
     "outlook": OutlookGraphProvider,

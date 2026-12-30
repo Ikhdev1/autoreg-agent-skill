@@ -9,19 +9,24 @@ leads, not guarantees; test before a batch.
 
 ## First-pass stack
 
-1. **Mail:** Voidash or mail.tm for a disposable inbox; Gmail `+alias`/catch-all
-   when the target blocks disposable domains; IMAP/Outlook when the account must
-   survive; `tigrmail` (built in) for QA-grade delivery (API key, no spam filter).
-2. **Browser:** protocol/`curl_cffi` if no JS; Camoufox, CloakBrowser, or
-   `invisible_playwright` (`--engine invisible`) for fingerprint-sensitive pages;
-   Patchright/vanilla Playwright for normal forms.
-3. **Proxy:** one sticky residential exit per account; health-check before
-   creating the mailbox (supports `ip-api.com` with `ipwho.is` HTTPS fallback). Free
-   lists only after validation against the target.
+1. **Mail:** Voidash or mail.tm for a disposable inbox; **Mailpit** (`mailpit`,
+   replacing abandoned MailHog) for local CI/QA; Gmail `+alias`/catch-all or
+   SimpleLogin/addy.io when disposable domains are blocked; IMAP/Outlook Graph
+   (Basic Auth retired!) when the account must survive; `tigrmail` for QA-grade
+   delivery.
+2. **Browser:** protocol/`curl_cffi` (`>=0.17.1`) if no JS; **Camoucat**
+   (formerly Camoufox), **CloakBrowser** (`0.8.1`), or `invisible_playwright`
+   (`79.x`, `--engine invisible`) for fingerprint-sensitive pages; Patchright/Playwright
+   for normal forms; `--engine cdp` (`AUTOREG_CDP_URL`) for Lightpanda/Obscura/Steel/remote APIs.
+3. **Proxy:** one sticky residential exit per account; HTTPS-first probe
+   (`ipwho.is` → `ipinfo.io` Lite → `ip-api.com` fallback) + `socks5h://` remote DNS
+   for HTTP clients. Free lists only after validation against the target.
 4. **Captcha:** try `empty` on New-API forks; then 2captcha/YesCaptcha/CapSolver/
-   CapMonster/Anti-Captcha/local; managed Cloudflare → real browser + one headed pass.
-5. **SMS:** only if recon shows a phone field. Use built-in `herosms`/`5sim`/
-   `smspool`/`custom_http` via `sms_buy`/`sms_code`, or `hook` for custom APIs.
+   CapMonster/Anti-Captcha/`createtask` (NoCaptchaAI, NextCaptcha, EzCaptcha)/local;
+   managed Cloudflare → real browser + one headed pass.
+5. **SMS:** only if recon shows a phone field. Use built-in `herosms`/`sms_man`/
+   `tiger_sms`/`grizzlysms`/`vak_sms`/`5sim`/`smspool`/`custom_http` via `sms_buy`/`sms_code`
+   (SMS-Activate & DaisySMS permanently shut down).
 
 ## Mail
 
@@ -44,7 +49,10 @@ leads, not guarantees; test before a batch.
 | `mailsac` | REST/key | Good API; free tier limited; use `custom_http` |
 | `mailinator` | REST/key | Public inboxes are widely blocked; paid domain/API |
 | `dropmail.me` | GraphQL | Live inbox; parse via `custom_http`/browser |
-| `1secmail` | REST | Historically API, but reported **403/dead** in Oct 2026; avoid as primary |
+| `1sec.email` | REST + SSE | Modern keyless successor concept (24h RAM inboxes, OTP extraction, MCP); use `custom_http` |
+| `mail.cx` | REST + SSE | Implicit mailboxes + long-polling (`wait=25`); use `custom_http` |
+| `mailpit` | REST | Local QA/CI SMTP + HTTP API (`127.0.0.1:8025`); drop-in replacement for abandoned MailHog. Built in |
+| `1secmail` | REST | **Dead (HTTP 403)**; do not use |
 
 ### Aliases and real mailboxes
 
@@ -102,8 +110,8 @@ failure branch.
 
 - Free lists: ProxyScrape, proxifly, TheSpeedX, monosans, Geonode, IPWay trials,
   Webshare free, Oracle Free Tier, WARP→SOCKS5. Validate before use.
-- Residential: IPWay, ProxyShard, Decodo, Nodemaven, ProxyLane, RapidProxy,
-  Bright Data. Prefer sticky sessions per account.
+- Residential: **Decodo** (formerly Smartproxy), NodeMaven, Bright Data, IPRoyal,
+  ProxyLane, RapidProxy, IPWay. Prefer sticky sessions per account and `socks5h://` remote DNS.
 - Datacenter proxies fail by IP reputation, not by browser patch. For
   fingerprint-sensitive targets, use residential.
 
@@ -145,8 +153,10 @@ target resists the built-ins. See `references/fingerprints.md`.
 
 - `pointgpt-farm`: chat update 22.10.2026 says the autoreg stopped working
   ("авторег не ворк уже"). Treat the repo as a pattern source, not a live tool.
-- `1secmail`: reported 403/dead in October 2026.
-- `tempcoda`: dead.
+- `SMS-Activate` (`sms-activate.org/.io/.ru/.ae`): **permanently shut down** in Dec 2025; use `herosms` (`hero-sms.com`).
+- `DaisySMS`: **permanently shut down** on Mar 26, 2026; use Textverified API v2 for US non-VoIP.
+- `1secmail`: **dead (HTTP 403)**; `tempcoda`: **dead**; `MailHog`: **unmaintained** (use `mailpit`).
+- `Smartproxy`: rebranded to **Decodo**; `Camoufox`: rebranded to **Camoucat** (`daijro/camoucat`).
 - Gmail `+alias`: ~20–30 signups/hour per Google anti-fraud; rotate IP.
 - Disposable domains burn fast. A catch-all domain or a real mailbox is more
   durable than chasing new temp-mail names.

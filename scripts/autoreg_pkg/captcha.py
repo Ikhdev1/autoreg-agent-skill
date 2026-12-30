@@ -362,6 +362,18 @@ class AntiCaptcha(_CreateTaskSolver):
         }.get(kind, kind)
 
 
+class GenericCreateTask(_CreateTaskSolver):
+    """Configurable createTask/getTaskResult solver (NoCaptchaAI, NextCaptcha, EzCaptcha, etc.)."""
+
+    provider_name = "createtask"
+    default_base = ""
+
+    def __init__(self, spec: CaptchaSpec):
+        super().__init__(spec)
+        if not self.base:
+            raise ConfigError("createtask provider requires base URL")
+
+
 class LocalSolver(_Solver):
     """Theyka-compatible solver, or a 2captcha-compatible one with mode=2captcha."""
 
@@ -457,6 +469,7 @@ _SOLVERS: dict[str, type[_Solver]] = {
     "capsolver": CapSolver,
     "capmonster": CapMonster,
     "anticaptcha": AntiCaptcha,
+    "createtask": GenericCreateTask,
     "local": LocalSolver,
 }
 
